@@ -1,0 +1,45 @@
+# Benchmark reports
+
+| Report | Revision or comparison | Status | Evidence |
+| --- | --- | --- | --- |
+| B00 upstream baseline | `bd01c3c1bf38f01c8ee3ce5c5198c5e37013c1b9` | Source pinned and clean. Target build and capture pending. | Source audit and Cloud environment checks. Target-title compatibility remains unverified. |
+| A00 measurement noise | Identical B00 executable in both arms | Pending real Windows/RDNA2 capture. | No A/A measurements. |
+| E01 and later | First profile-driven experiment against B00 | Awaiting B00 and a confirmed bottleneck. | No optimized runtime candidate exists yet. The initial commits add analysis tooling and documentation. |
+
+The available executor is Linux x86-64 with no `/dev/dri` device. Target-title gameplay, Windows build/runtime verification, GPU behavior and visual comparisons all remain pending. No FPS, 1% lows, frame times, GPU metrics or title telemetry were collected. Synthetic parser checks do not represent game or target hardware results.
+
+## Preparation checks
+
+- Untouched baseline on Linux with Rust 1.98.1. `cargo test --locked -p larp-core -p larp-formats -p larp-pe -p larp-pipeline -p larp-tracy -p xtask` passed 90 tests with six upstream skips. Full workspace tests hit Windows-only dependencies on Linux. Isolated attempts also reached a Windows-only dependency declaration in `larp-game` and Windows API linkage in `larp-shader`.
+- Experimental branch. The analysis tool passed six unit tests, and a selected chain from the public PresentMon 2.3.0 legacy fixture parsed successfully. The fixture confirms header and CSV compatibility. Run thresholds were lowered solely for this short fixture. [PresentMon fixture](https://github.com/GameTechDev/PresentMon/blob/v2.3.0/Tests/Gold/test_case_0_v1.csv)
+- The repository's `cargo xtask policy` passed with the benchmark package. The benchmark documents use generic title terminology to meet the source tree's checked-in content policy. No runtime source, shaders, defaults or dependencies changed.
+
+## Per-build report form
+
+Copy this section into the run evidence directory once for B00 and once for each candidate. Include supporting reports for each scene and cache state. Use `unavailable` for telemetry that could not be collected and identify the missing source.
+
+| Field | Value |
+| --- | --- |
+| Report ID / hypothesis | |
+| Upstream SHA / candidate SHA / executable SHA-256 | |
+| Change, exact one-variable test, default and overrides | |
+| Title build/hash and route ID, checkpoint, weather, inputs and timing | |
+| OS, GPU driver, firmware, adapter/PCI ID, ReBAR, HAGS, CPU and RAM | |
+| Rust, MSVC, SDK, DXC, Agility version and build flags | |
+| Output and internal resolution, quality/RT settings, HDR, cap, display/VRR, FG | |
+| Cache condition, priming, driver/OS cache state and seed identities | |
+| Capture/sensor tools and versions, sampling rate and clock alignment | |
+| Correctness case IDs, screenshots/video and logs | |
+| Capture failures, crashes and their reproducibility | |
+
+Use one row per attempt with a pointer to raw PresentMon, telemetry, runtime log and parser JSON. Keep the two rows of every pair together when computing paired deltas.
+
+| Pair/run/order | Route/cache | App-present FPS / 1% low | p50/p95/p99/p99.9 ms | Display-change FPS / 1% low / dropped % | Hitches >25 / 33⅓ / 50 / 100 ms | Evidence or run failure |
+| --- | --- | --- | --- | --- | --- | --- |
+| Pending | | | | | | |
+
+| Run or aggregate | GPU utilization / graphics and memory clocks | Power / edge and hotspot °C | Local usage / DXGI budget / shared memory | Per-logical-core CPU / working set / private bytes / system commit | Startup, shader compile counts/times, PSO wait and cache state |
+| --- | --- | --- | --- | --- | --- |
+| Pending | | | | | |
+
+Include the per-arm medians, difference per pair, spread, observed A/A noise, and the correctness verdict. State whether the profile supports the hypothesized mechanism and whether the effect persists across tested routes, cache states and sustained play. Link the raw evidence for any performance claim.
