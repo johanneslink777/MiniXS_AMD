@@ -202,9 +202,16 @@ fn shader_hashed(stage: &'static str, bytes: &[u8], full: blake3::Hash) -> Arc<S
         .or_insert_with(|| {
             KEPT[0].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             KEPT[1].fetch_add(bytes.len() as u64, std::sync::atomic::Ordering::Relaxed);
+            let hash = full.to_hex()[..16].to_owned();
+            if stage == "compute"
+                && crate::gpu_profile::enabled()
+                && let Some(entry) = make::entry_name(bytes)
+            {
+                crate::gpu_profile::remember_compute_name(&hash, entry);
+            }
             Arc::new(Shader {
                 stage,
-                hash: full.to_hex()[..16].to_owned(),
+                hash,
                 full_hash: *full.as_bytes(),
                 container: ContainerSlot::new(bytes),
                 translated: OnceLock::new(),

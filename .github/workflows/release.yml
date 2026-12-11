@@ -84,6 +84,8 @@ jobs:
           cargo test --release --locked -p larp-gpu --lib heapfeed::uploads::
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --release --locked -p larp-gpu --lib gpu_profile::
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --release --locked -p larp-gpu --lib pipeline::manifest::tests::the_environment_leaves_out_runtime_knobs
 
       - name: Verify PE32+ exports, standard Windows imports, and SHA-256
         shell: pwsh

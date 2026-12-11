@@ -21,6 +21,25 @@ pub(crate) fn enabled() -> bool {
     })
 }
 
+// Read at first sight of a unique compute container, including a warm
+// catalog. Keep the report's raw timing keys stable across captures.
+static COMPUTE_NAMES: Mutex<std::collections::BTreeMap<String, String>> =
+    Mutex::new(std::collections::BTreeMap::new());
+
+pub(super) fn remember_compute_name(hash: &str, name: &str) {
+    COMPUTE_NAMES.lock().unwrap_or_else(|e| e.into_inner())
+        .insert(hash.to_owned(), name.to_owned());
+}
+
+fn compute_entry_names(window: &Window) -> Vec<(String, String)> {
+    let names = COMPUTE_NAMES.lock().unwrap_or_else(|e| e.into_inner());
+    window.rows.iter().filter(|row| row.kind == "work")
+        .filter_map(|row| row.name.strip_prefix("compute "))
+        .filter_map(|hash| names.get(hash).map(|name| (hash.to_owned(), name.clone())))
+        .take(32)
+        .collect()
+}
+
 /// The two command queues that the existing query lifetime tracks.
 const QUEUES: [&str; 2] = ["Graphics", "Compute"];
 
@@ -422,6 +441,13 @@ fn write_sample(
                     row.longest_ms
                 )?;
             }
+        }
+    }
+    let names = compute_entry_names(window);
+    if !names.is_empty() {
+        writeln!(md, "\nCompute entry names recovered from shader containers\n\n| Hash | Entry |\n| --- | --- |")?;
+        for (hash, name) in names {
+            writeln!(md, "| {hash} | {} |", safe_text(&name))?;
         }
     }
     for row in &window.rows {
