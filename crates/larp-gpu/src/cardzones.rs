@@ -407,6 +407,7 @@ pub(crate) struct Layer {
     /// Sent to the graphics queue at once, ahead of its submission's
     /// lists; else among them, on the submission's queue.
     ahead: bool,
+    replay: bool,
     /// Among them: before the submission's title list of this place in
     /// the order they run (their number: behind all of them). Set by
     /// [`layers_before`].
@@ -462,12 +463,13 @@ pub(crate) fn layer(list: &ID3D12GraphicsCommandList, ahead: bool, name: &'stati
             };
             let zones = OnList::default();
             zones.marks().stamps = Some(stamps);
-            Layer { list: 0, zones, queue: 0, ahead: false, at: None, sent: Sending::default() }
+            Layer { list: 0, zones, queue: 0, ahead: false, replay: false, at: None, sent: Sending::default() }
         }
     };
     layer.zones.reset();
     (layer.list, layer.queue, layer.ahead, layer.at) = (list.as_raw() as usize, crate::queues::GRAPHICS, ahead, None);
     layer.sent = Sending::default();
+    layer.replay = false;
     marked(list, &layer.zones, name.as_ptr() as u64 | 1, None, Cow::Borrowed(name));
     LAYERS.with(|l| l.borrow_mut().push(layer));
 }
@@ -590,6 +592,16 @@ pub(crate) fn layers_before(run: usize, queue: usize) {
     });
 }
 
+/// A replay was allocated after the original preludes were recorded.
+pub(crate) fn replay_before(list: &ID3D12GraphicsCommandList, run: usize, queue: usize) {
+    let at = list.as_raw() as usize;
+    LAYERS.with(|layers| {
+        if let Some(layer) = layers.borrow_mut().iter_mut().rev().find(|x| x.list == at && x.at.is_none()) {
+            (layer.at, layer.queue, layer.replay) = (Some(run), queue, true);
+        }
+    });
+}
+
 /// At the end of a submission's preparing on host queue `queue`, with
 /// `runs` title lists: the lists of the layer's own it recorded, those not
 /// placed yet behind every title list, in the order the queues run them
@@ -601,7 +613,7 @@ pub(crate) fn layers_sent(runs: usize, queue: usize) -> Vec<Layer> {
     }
     layers_before(runs, queue);
     let mut layers = LAYERS.with(|l| std::mem::take(&mut *l.borrow_mut()));
-    layers.sort_by_key(|l| (l.at.unwrap_or(0), !l.ahead));
+    layers.sort_by_key(|l| (l.at.unwrap_or(0), !l.ahead, !l.replay));
     layers
 }
 

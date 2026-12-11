@@ -28,6 +28,7 @@ use crate::hostmem::Pool;
 use crate::pipeline::{WindowsIdentity, set_windows_identity};
 
 mod copy_report;
+mod scheduling;
 
 /// Resource states without the console's own bits (compression hints from
 /// bit 25 up), which the host rejects.
@@ -7895,29 +7896,6 @@ impl Host {
         }
     }
 
-    /// A list of ours with the title's wait for earlier work as
-    /// `crate::barriers::sync_wait` records it, for a title list submitted
-    /// again with no reset since ([`Repeat`]): one of the small lists, kept
-    /// until submission `number` has finished, so that no list is sent
-    /// again while it may be on the card. `None` where no list could be
-    /// had, the wait not be recorded or the list not be closed.
-    fn sync_list(&self, number: u64) -> Option<ID3D12CommandList> {
-        let (lease, list) = self.small_list()?;
-        crate::cardzones::layer(&list, false, "layer: title's waits for earlier work, recorded again");
-        let recorded = crate::barriers::sync_on(&list).is_ok();
-        // (A list not sent is not closed for the card's times: they are
-        // not read.)
-        if recorded {
-            crate::cardzones::layer_close(&list);
-        }
-        // SAFETY: an open list of ours; closed also where nothing was
-        // recorded, as a list kept is.
-        let closed = unsafe { list.Close() }.is_ok();
-        let out = if recorded && closed { list.cast().ok() } else { None };
-        keep_small(number, (lease, list), Vec::new());
-        out
-    }
-
     /// Ahead of submission `number`'s lists, and of the card's other copies
     /// ([`Host::card_before`]): the bytes of taken buffers of the
     /// write-combined heap and of buffer objects waiting to go up to their
@@ -7991,16 +7969,7 @@ impl Host {
                 });
             }
             if let Some((ref queued, ref buffer)) = heap {
-                for q in queued {
-                    copies.push(CopyRef {
-                        class: CopyClass::Heap,
-                        to: buffer,
-                        from: &q.buffer,
-                        offset: q.offset,
-                        at: q.at,
-                        len: q.len,
-                    });
-                }
+                crate::heapfeed::append_copies(queued, buffer, &mut copies);
             }
             self.copy_send_refs(number, &copies);
             drop(copies);
@@ -10258,9 +10227,11 @@ impl Host {
         let mut marks = Vec::with_capacity(ends.len());
         let mut start = 0;
         for &end in ends {
-            crate::cardzones::sending(self, queue);
-            // SAFETY: closed lists and our queue.
-            unsafe { self.queues[queue].ExecuteCommandLists(&lists[start..end]) };
+            if start != end {
+                crate::cardzones::sending(self, queue);
+                // SAFETY: closed lists and our queue.
+                unsafe { self.queues[queue].ExecuteCommandLists(&lists[start..end]) };
+            }
             marks.push(self.signal(submitted, queue)?);
             crate::queues::marked(queue);
             start = end;
@@ -10889,6 +10860,7 @@ impl Host {
         let (lock, before) = ((locked - called).as_micros() as u64, (started - locked).as_micros() as u64);
         #[cfg(feature = "diagnostics")]
         crate::copystat::add(crate::copystat::C::Submissions, 1);
+        let mut replays = scheduling::ReplayGroups::new(late, own);
         let mut lists: Vec<Option<ID3D12CommandList>> = Vec::with_capacity(2 * runs.len());
         // Where each run's lists start in `lists`.
         let mut firsts = Vec::with_capacity(runs.len());
@@ -11019,11 +10991,8 @@ impl Host {
             crate::submitzones::to(crate::submitzones::Place::Preludes);
             firsts.push(lists.len());
             let repeat = list.repeat();
-            if repeat.again
-                && repeat.syncs
-                && let Some(sync) = self.sync_list(this_submission)
-            {
-                lists.push(Some(sync));
+            if repeat.again && repeat.syncs {
+                replays.add(self, &mut lists, this_submission, i, late);
             }
             if let Some(prelude) = list.prelude(&mut noted) {
                 lists.push(Some(prelude));
@@ -11193,10 +11162,12 @@ impl Host {
         }
         if late {
             crate::submitzones::to(crate::submitzones::Place::Execute);
+            let mut prefix = 0;
             let owed = folding && {
                 let (held, owed) = crate::foldsends::close();
                 if !held.is_empty() {
                     let k = held.len();
+                    prefix = k;
                     lists.splice(0..0, held.into_iter().map(Some));
                     for end in ends.iter_mut() {
                         *end += k;
@@ -11204,6 +11175,9 @@ impl Host {
                 }
                 owed
             };
+            // Keep each title fence, even if its native group becomes empty.
+            ends.retain(|&end| end < lists.len());
+            replays.finish(self, this_submission, queue, &mut lists, &mut ends, prefix);
             let signalled = crate::submitzones::host(|| {
                 // The compute queue's lists and the relay's fetch go to the
                 // queues one at a time ([`Host::behind_fetch`]).
@@ -11212,9 +11186,6 @@ impl Host {
                     self.behind_fetch();
                     order
                 });
-                // A group that would end with the submission's last list
-                // is the submission itself.
-                ends.retain(|&end| end < lists.len());
                 // Behind every copy the copy queue was sent so far, whichever
                 // thread queued it: the lists may read what any of them
                 // copies.

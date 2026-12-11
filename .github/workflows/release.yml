@@ -5,6 +5,7 @@ on:
     branches:
       - experiment/rdna2
       - experiment/rdna2-overhaul
+      - experiment/rdna2-scheduling
     tags:
       - 'v*'
   workflow_dispatch:
@@ -74,6 +75,15 @@ jobs:
       - name: Test GPU profile calculations and reporting
         if: github.ref == 'refs/heads/experiment/rdna2-overhaul'
         run: 'cargo test --release --locked -p larp-gpu --lib gpu_profile::'
+
+      - name: Test RDNA2 scheduling and upload planning
+        if: github.ref == 'refs/heads/experiment/rdna2-scheduling'
+        run: |
+          cargo test --release --locked -p larp-gpu --lib host::scheduling::
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --release --locked -p larp-gpu --lib heapfeed::uploads::
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --release --locked -p larp-gpu --lib gpu_profile::
 
       - name: Verify PE32+ exports, standard Windows imports, and SHA-256
         shell: pwsh
@@ -165,7 +175,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Upload Windows x64 test build
-        if: github.ref == 'refs/heads/experiment/rdna2' || github.ref == 'refs/heads/experiment/rdna2-overhaul'
+        if: github.ref == 'refs/heads/experiment/rdna2' || github.ref == 'refs/heads/experiment/rdna2-overhaul' || github.ref == 'refs/heads/experiment/rdna2-scheduling'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: MiniXS-windows-x64-${{ github.sha }}

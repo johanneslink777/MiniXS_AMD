@@ -98,6 +98,8 @@ struct Counters {
     indirect: u64,
     submit_us: u64,
     copy: CopyQueue,
+    heap_compaction: [u64; 2],
+    replay: [[u64; 5]; 2],
 }
 
 #[derive(Default)]
@@ -115,6 +117,8 @@ static COUNTERS: Mutex<Counters> = Mutex::new(Counters {
     dropped: 0,
     indirect: 0,
     submit_us: 0,
+    heap_compaction: [0; 2],
+    replay: [[0; 5]; 2],
     copy: CopyQueue {
         bytes: [0; 4],
         operations: [0; 4],
@@ -139,6 +143,25 @@ pub(super) fn submission_counters(dropped: u64, indirect: u64, submit_us: u64) {
         counters.dropped += dropped;
         counters.indirect += indirect;
         counters.submit_us += submit_us;
+    }
+}
+
+pub(super) fn heap_compaction(bytes: u64, commands: u64) {
+    if enabled() {
+        let mut counters = COUNTERS.lock().unwrap_or_else(|e| e.into_inner());
+        counters.heap_compaction[0] += bytes;
+        counters.heap_compaction[1] += commands;
+    }
+}
+
+pub(super) fn replay_scheduling(queue: usize, replays: usize, tails: usize, empty: usize, folded: bool) {
+    if enabled() {
+        let mut counters = COUNTERS.lock().unwrap_or_else(|e| e.into_inner());
+        for (total, count) in counters.replay[queue].iter_mut().zip([
+            replays, tails, empty, if folded { tails } else { 0 }, if folded { empty } else { 0 },
+        ]) {
+            *total += count as u64;
+        }
     }
 }
 
@@ -350,6 +373,11 @@ fn write_sample(
             copy.operations[i],
             mib(copy.bytes[i])
         )?;
+    }
+    let [bytes, commands] = report.counters.heap_compaction;
+    writeln!(md, "\nFed heap last-writer compaction: {:.2} MiB and {commands} logical copies removed before submission.", mib(bytes))?;
+    for (queue, [replays, tails, empty, folded, avoided]) in QUEUES.iter().zip(report.counters.replay) {
+        writeln!(md, "{queue} replay scheduling: {replays} synthetic waits, {tails} at native batch tails, {empty} replay-only batches, {folded} waits folded, {avoided} native Execute calls avoided.")?;
     }
     writeln!(
         md,

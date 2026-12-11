@@ -51,12 +51,14 @@
 //! flight landed or by which flip, and whether it carried the bytes the
 //! list was sent beside, or never within [`FOLLOW_FLIPS`] flips.
 
+mod uploads;
+
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use windows::Win32::Graphics::Direct3D12::ID3D12Resource;
 
-use crate::host::{CopyClass, CopyUp};
+use crate::host::{CopyClass, CopyRef};
 use crate::shadow::Shadow;
 use crate::staging::{Made, Piece, Staging, Want};
 
@@ -1678,42 +1680,41 @@ pub(crate) fn take_for_send(number: u64) -> Option<(Vec<Queued>, ID3D12Resource)
     Some((queued, buffer))
 }
 
-/// Ahead of host submission `number`'s lists: every copy queued so far goes
-/// to the copy queue (`Host::copy_send`), in the order queued, the staging
-/// pieces taken by `number`. The submission's queue goes behind them where
-/// its lists are sent (`Host::behind_copies`).
-pub(crate) fn send(host: &crate::host::Host, number: u64) {
-    let (queued, buffer) = {
-        let mut feed = feed();
-        QUEUED.store(false, Ordering::Release);
-        let queued = std::mem::take(&mut feed.queued);
-        for q in &queued {
-            feed.staging.taken_n(q.arena, q.pieces, number);
-        }
-        let Some(heap) = &feed.heap else { return };
-        (queued, heap.shadow.buffer.clone())
+/// Adds the heap's copies to a physical batch. The caller retains the
+/// original staging cuts and standalone resources through the same fence.
+pub(crate) fn append_copies<'a>(
+    queued: &'a [Queued],
+    buffer: &'a ID3D12Resource,
+    copies: &mut Vec<CopyRef<'a>>,
+) {
+    static COLLAPSE: OnceLock<bool> = OnceLock::new();
+    let enabled = crate::perf_flags::env_bool(&COLLAPSE, "LARP_COALESCE_HEAP_UPLOADS", "coalesce fed heap uploads");
+    let copy = |q: &'a Queued, at, len| CopyRef {
+        class: CopyClass::Heap,
+        to: buffer,
+        from: &q.buffer,
+        offset: q.offset + (at - q.at),
+        at,
+        len,
     };
-    if queued.is_empty() {
-        return;
+    if enabled
+        && queued.len() > 1
+        && let Some((plan, bytes)) = uploads::last_writers(queued.len(), |i| (queued[i].at, queued[i].len))
+    {
+        crate::gpu_profile::heap_compaction(bytes, (queued.len() - plan.len()) as u64);
+        copies.extend(plan.into_iter().map(|f| copy(&queued[f.index], f.at, f.len)));
+    } else {
+        copies.extend(queued.iter().map(|q| copy(q, q.at, q.len)));
     }
-    if crate::cardzones::times() {
-        lie(&queued);
-    }
-    let copies: Vec<CopyUp> = queued
-        .iter()
-        .map(|q| CopyUp {
-            class: CopyClass::Heap,
-            to: buffer.clone(),
-            from: q.buffer.clone(),
-            offset: q.offset,
-            at: q.at,
-            len: q.len,
-            piece_id: 0,
-        })
-        .collect();
-    host.copy_send(number, &copies);
-    // A buffer of its own is kept until this submission has finished (its
-    // queue ran behind the copy); an arena's piece by its arena.
+}
+
+/// Sends the current heap writes before the submission that consumes them.
+/// Later drains keep their own copy ordering and fence dependencies.
+pub(crate) fn send(host: &crate::host::Host, number: u64) {
+    let Some((queued, buffer)) = take_for_send(number) else { return };
+    let mut copies = Vec::with_capacity(queued.len());
+    append_copies(&queued, &buffer, &mut copies);
+    host.copy_send_refs(number, &copies);
     for q in queued {
         if q.arena.is_none() {
             crate::host::retire(q.buffer);
