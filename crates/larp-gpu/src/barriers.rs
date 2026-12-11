@@ -1150,6 +1150,7 @@ pub(crate) fn wait(list: &HostList, wait: Wait) {
     }
     #[cfg(feature = "diagnostics")]
     crate::passes::by(wait.site());
+    crate::cardzones::operation(list, "layer: explicit global barriers");
     record(&list.list7, &[wait.global()], &[]);
 }
 
@@ -1226,6 +1227,8 @@ pub(crate) fn title_groups(list: &HostList, count: u32, groups: *const u8) -> bo
             }
             #[cfg(feature = "diagnostics")]
             crate::passes::by(stats::SITE_TITLE);
+            let zone = if read.kept.is_empty() { "title: texture barriers" } else { "title: global and texture barriers" };
+            crate::cardzones::operation(list, zone);
             record(&list.list7, &read.kept, &read.textures);
             #[cfg(feature = "diagnostics")]
             recorded(list, stats::SITE_TITLE);
@@ -1268,6 +1271,7 @@ pub(crate) fn sync_wait(list: &HostList) {
     list.noted_barrier();
     #[cfg(feature = "diagnostics")]
     crate::passes::by(stats::SITE_SYNC);
+    crate::cardzones::operation(list, "title: full pipeline waits");
     record(&list.list7, &[FULL], &[]);
     #[cfg(feature = "diagnostics")]
     recorded(list, stats::SITE_SYNC);

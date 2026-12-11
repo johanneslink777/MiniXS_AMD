@@ -86,6 +86,7 @@
 //! close in [`PROBE_EVERY`] reads its timestamps back twice with a
 //! timestamp between, and the report scales what the first took.
 
+use crate::gpu_profile;
 use crate::host::HostList;
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
@@ -125,7 +126,9 @@ pub(crate) fn times() -> bool {
 #[cold]
 #[inline(never)]
 fn times_init(on: &OnceLock<bool>) -> bool {
-    *on.get_or_init(|| std::env::var("LARP_CARD_TIMES").is_ok_and(|value| !value.is_empty() && value != "0"))
+    *on.get_or_init(|| {
+        gpu_profile::enabled() || std::env::var("LARP_CARD_TIMES").is_ok_and(|value| !value.is_empty() && value != "0")
+    })
 }
 
 /// Whether lists take timestamps at all in this run.
@@ -148,6 +151,8 @@ fn limit() -> usize {
 
 /// Marks not taken since the last report because their list was full.
 static FULL: AtomicU64 = AtomicU64::new(0);
+static QUERY_ALLOCATION_FAILED: AtomicU64 = AtomicU64::new(0);
+static SYNC_UNREAD: AtomicU64 = AtomicU64::new(0);
 
 /// Frames presented since the last report: what the sums are divided by.
 /// (The frame line's own count is of its last second only, and the line
@@ -301,6 +306,14 @@ pub(crate) fn own(list: &HostList, name: &'static str) {
     mark(list, name.as_ptr() as u64, || Cow::Borrowed(name));
 }
 
+/// An operation tracked separately in a GPU profile so it does not accrue to a shader range.
+#[inline]
+pub(crate) fn operation(list: &HostList, name: &'static str) {
+    if gpu_profile::enabled() {
+        own(list, name);
+    }
+}
+
 /// A mark of `zones`, the marks of `list`, open.
 fn marked(
     list: &ID3D12GraphicsCommandList,
@@ -316,6 +329,9 @@ fn marked(
         if m.on && m.stamps.is_none() {
             m.stamps = stamps(limit() as u32 + 2);
             m.on = m.stamps.is_some();
+            if !m.on && gpu_profile::enabled() {
+                QUERY_ALLOCATION_FAILED.fetch_add(1, Ordering::Relaxed);
+            }
         }
     }
     if !m.on {
@@ -597,6 +613,9 @@ pub(crate) fn layers_unread() {
         return;
     }
     SENT.take();
+    if gpu_profile::enabled() {
+        SYNC_UNREAD.fetch_add(1, Ordering::Relaxed);
+    }
     let layers = LAYERS.with(|l| std::mem::take(&mut *l.borrow_mut()));
     return_spare(layers);
 }
@@ -791,6 +810,7 @@ struct Gaps {
     unknown: Sum,
     /// `inside` and `sent`, by the last kind of work before the stretch.
     after: std::collections::HashMap<String, Sum>,
+    coverage: Vec<(u64, u64)>,
 }
 
 impl Sum {
@@ -815,12 +835,15 @@ const SENT_LATE_MS: u64 = 1;
 /// sending thread before the call that sends, so what the host's own
 /// queueing of the call takes counts as time the queue had the list.
 /// `late`: [`SENT_LATE_MS`] in the queue's ticks.
-fn between(queue: usize, late: u64) -> Gaps {
+fn between(queue: usize, late: u64, profile: bool) -> Gaps {
     let mut spans = SPANS[queue].lock().unwrap_or_else(|e| e.into_inner());
     let mut landed = std::mem::take(&mut spans.spans);
     landed.sort_unstable_by_key(|s| s.start);
     let mut gaps = Gaps::default();
     for s in landed {
+        if profile {
+            gaps.coverage.push((s.start, s.end));
+        }
         if spans.reach != 0 && s.start > spans.reach {
             let gap = s.start - spans.reach;
             gaps.all.add(gap);
@@ -872,7 +895,12 @@ pub(crate) fn report() {
     if !times() {
         return;
     }
-    let frames = FRAMES.swap(0, Ordering::Relaxed).max(1) as f64;
+    let presents = FRAMES.swap(0, Ordering::Relaxed);
+    let frames = presents.max(1) as f64;
+    let profiling = gpu_profile::enabled();
+    let mut profile = gpu_profile::Window { frames: presents, ..Default::default() };
+    let mut coverage = [Vec::new(), Vec::new()];
+    let mut clocks = [None; 2];
     let mut all: Vec<(f64, f64, f64, String)> = Vec::new();
     let mut queues = [(0.0, 0); 2];
     // The draws again by the program of their last stage: one pixel
@@ -881,8 +909,13 @@ pub(crate) fn report() {
     // Per queue, by the waits put on it: how its submissions stood.
     let mut stood: Vec<String> = Vec::new();
     for queue in 0..2 {
-        let hz = crate::host::host().and_then(|h| h.queue_clock(queue)).map(|(_, hz)| hz).filter(|&hz| hz != 0);
-        let gaps = between(queue, hz.map_or(0, |hz| hz * SENT_LATE_MS / 1000));
+        let clock = crate::host::host().and_then(|h| h.queue_calibration(queue));
+        let hz = clock.map(|(_, _, hz)| hz).filter(|&hz| hz != 0);
+        let mut gaps = between(queue, hz.map_or(0, |hz| hz * SENT_LATE_MS / 1000), profiling);
+        if profiling {
+            clocks[queue] = clock;
+            coverage[queue] = std::mem::take(&mut gaps.coverage);
+        }
         let Some(sums) = SUMS[queue].lock().unwrap_or_else(|e| e.into_inner()).take() else {
             continue;
         };
@@ -892,25 +925,42 @@ pub(crate) fn report() {
         let ms = |ticks: u64| ticks as f64 * 1e3 / hz as f64;
         queues[queue] = (sums.values().map(|s| ms(s.ticks)).sum::<f64>() / frames, sums.len());
         let tag = ["", " (compute queue)"][queue];
+        if profiling {
+            profile.timed_ms[queue] = Some(queues[queue].0);
+        }
+        let mut push = |kind, s: Sum, name: &str| {
+            let ms_per_frame = ms(s.ticks) / frames;
+            let ranges_per_frame = s.stretches as f64 / frames;
+            let longest_ms = ms(s.longest);
+            if profiling {
+                profile.rows.push(gpu_profile::Row { queue, kind, name: name.to_owned(), ms_per_frame, ranges_per_frame, longest_ms });
+            }
+            all.push((ms_per_frame, ranges_per_frame, longest_ms, format!("{name}{tag}")));
+        };
+        let mut pixel_families: std::collections::HashMap<&str, Sum> = Default::default();
         for (name, s) in &sums {
             if let Some(programs) = name.strip_prefix(DRAWS) {
+                let programs = programs.split_once(" / targets ").map_or(programs, |(programs, _)| programs);
                 let last = programs.rsplit(" + ").next().unwrap_or(programs);
                 *last_stage.entry(last.to_owned()).or_default() += ms(s.ticks) / frames;
+                if profiling {
+                    let sum = pixel_families.entry(last).or_default();
+                    sum.ticks += s.ticks;
+                    sum.stretches += s.stretches;
+                    sum.longest = sum.longest.max(s.longest);
+                }
             }
+            push("work", *s, name);
         }
-        all.extend(
-            sums.into_iter()
-                .map(|(name, s)| (ms(s.ticks) / frames, s.stretches as f64 / frames, ms(s.longest), format!("{name}{tag}"))),
-        );
         let mut gap = |s: Sum, name: String| {
             if s.stretches > 0 {
-                all.push((ms(s.ticks) / frames, s.stretches as f64 / frames, ms(s.longest), name));
+                push("gap", s, &name);
             }
         };
-        gap(gaps.all, format!("{BETWEEN}{tag}"));
-        gap(gaps.inside, format!("{BETWEEN}: lists of one submission{tag}"));
-        gap(gaps.unsent, format!("{BETWEEN}: a submission not yet sent{tag}"));
-        gap(gaps.sent, format!("{BETWEEN}: a submission sent and not begun{tag}"));
+        gap(gaps.all, format!("{BETWEEN}"));
+        gap(gaps.inside, format!("{BETWEEN}: lists of one submission"));
+        gap(gaps.unsent, format!("{BETWEEN}: a submission not yet sent"));
+        gap(gaps.sent, format!("{BETWEEN}: a submission sent and not begun"));
         for (behind, s) in gaps.sent_behind.into_iter().enumerate() {
             if s.stretches > 0 {
                 let (late, lead) = (gaps.sent_late[behind], gaps.sent_lead[behind]);
@@ -928,13 +978,13 @@ pub(crate) fn report() {
                     ms(lead.longest),
                 ));
             }
-            gap(s, format!("{BETWEEN}: a submission sent and not begun, {}{tag}", behind_name(behind as u8)));
+            gap(s, format!("{BETWEEN}: a submission sent and not begun, {}", behind_name(behind as u8)));
         }
-        gap(gaps.unknown, format!("{BETWEEN}: when a submission was sent not read{tag}"));
+        gap(gaps.unknown, format!("{BETWEEN}: when a submission was sent not read"));
         // What the read-backs of all the lists took, by those measured.
         let mut read = std::mem::take(&mut *READ_BACKS[queue].lock().unwrap_or_else(|e| e.into_inner()));
         (read.ticks, read.stretches) = (read.ticks * PROBE_EVERY, read.stretches * PROBE_EVERY);
-        gap(read, format!("{BETWEEN}: the lists' read-backs of their timestamps, by one in {PROBE_EVERY} measured{tag}"));
+        gap(read, format!("{BETWEEN}: the lists' read-backs of their timestamps, by one in {PROBE_EVERY} measured"));
         if queue == crate::queues::GRAPHICS {
             let mut after: Vec<(String, Sum)> = gaps.after.into_iter().collect();
             after.sort_by_key(|(_, s)| std::cmp::Reverse(s.ticks));
@@ -942,6 +992,20 @@ pub(crate) fn report() {
                 gap(s, format!("{BETWEEN}: a list the queue had and not begun, after {name}"));
             }
         }
+        for (name, s) in pixel_families {
+            profile.rows.push(gpu_profile::Row {
+                queue, kind: "draw_family", name: name.to_owned(), ms_per_frame: ms(s.ticks) / frames,
+                ranges_per_frame: s.stretches as f64 / frames, longest_ms: ms(s.longest),
+            });
+        }
+    }
+    let omitted = FULL.swap(0, Ordering::Relaxed);
+    if profiling {
+        profile.omitted_marks = omitted;
+        profile.allocations_failed = QUERY_ALLOCATION_FAILED.swap(0, Ordering::Relaxed);
+        profile.unread_submissions = SYNC_UNREAD.swap(0, Ordering::Relaxed);
+        profile.overlap_ms = gpu_profile::calibrated_overlap(&coverage, clocks).map(|total| total / frames);
+        gpu_profile::report(profile);
     }
     all.sort_by(|a, b| b.0.total_cmp(&a.0));
     let heaviest: Vec<String> =
@@ -958,7 +1022,7 @@ pub(crate) fn report() {
         queues[0].1,
         queues[1].0,
         queues[1].1,
-        FULL.swap(0, Ordering::Relaxed) as f64 / frames,
+        omitted as f64 / frames,
         heaviest.join("; "),
         last_stage.len(),
         draws.join("; ")

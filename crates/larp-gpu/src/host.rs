@@ -1038,6 +1038,11 @@ pub(crate) fn copy_line(frames: f64) {
     if c.iter().all(|&v| v == 0) && waits == [0, 0] {
         return;
     }
+    let classes = [CopyClass::Heap, CopyClass::Object, CopyClass::Taken, CopyClass::Pieces];
+    crate::gpu_profile::copy_queue(
+        classes.map(|k| c[2 * k as usize]), classes.map(|k| c[2 * k as usize + 1]),
+        c[COPY_LIST_COUNT], c[COPY_SIGNAL_COUNT], waits[1],
+    );
     let n = |v: u64| v as f64 / frames;
     let mb = |v: u64| v as f64 / 1e6 / frames;
     let class = |k: CopyClass| (n(c[2 * k as usize]), mb(c[2 * k as usize + 1]));
@@ -10217,11 +10222,16 @@ impl Host {
     /// What host queue `queue`'s clock reads now, the clock its lists'
     /// timestamps are taken from, and its ticks a second.
     pub(crate) fn queue_clock(&self, queue: usize) -> Option<(u64, u64)> {
+        self.queue_calibration(queue).map(|(card, _, hz)| (card, hz))
+    }
+
+    /// GPU tick, simultaneous QPC tick, and GPU ticks per second.
+    pub(crate) fn queue_calibration(&self, queue: usize) -> Option<(u64, u64, u64)> {
         let (mut card, mut ours) = (0, 0);
         // SAFETY: plain queries of our queue.
         unsafe {
             self.queues[queue].GetClockCalibration(&mut card, &mut ours).ok()?;
-            Some((card, self.queues[queue].GetTimestampFrequency().ok()?))
+            Some((card, ours, self.queues[queue].GetTimestampFrequency().ok()?))
         }
     }
 
@@ -14602,6 +14612,7 @@ impl Meter {
         if let Some(before) = self.presented.replace(now) {
             let us = (now - before).as_micros().min(u128::from(u32::MAX)) as u32;
             self.intervals.push(us);
+            crate::gpu_profile::frame_interval(us);
             crate::watch::note_frame_us(u64::from(us));
         }
         #[cfg(feature = "diagnostics")]
@@ -14627,9 +14638,8 @@ impl Meter {
         let draws = (drawn - self.drawn) as f64 / frames;
         (self.since, self.frames, self.drawn) = (std::time::Instant::now(), 0, drawn);
         // Of a frame, ms preparing submissions and ms waiting for the GPU.
-        let [cpu, gpu] = [0, 1].map(|i| {
-            SUBMISSION_US[i].swap(0, Ordering::Relaxed) as f64 / 1000.0 / frames
-        });
+        let submission_us = SUBMISSION_US.each_ref().map(|count| count.swap(0, Ordering::Relaxed));
+        let [cpu, gpu] = submission_us.map(|us| us as f64 / 1000.0 / frames);
         let [copy_ms, copy_mb] = [0, 1].map(|i| {
             let scale = if i % 2 == 0 { 1e3 } else { 1e6 };
             PREPARING[i].swap(0, Ordering::Relaxed) as f64 / scale / frames
@@ -14637,9 +14647,11 @@ impl Meter {
         let [back_ms, back_mb] = [0, 1].map(|i| {
             COPY_BACK[i].swap(0, Ordering::Relaxed) as f64 / [1e3, 1e6][i] / frames
         });
-        let dropped = crate::draw::take_dropped() as f64 / frames;
+        let dropped = crate::draw::take_dropped();
         self.plots.taken(&TAKEN_EACH_SECOND);
-        let indirect = crate::list::take_indirect() as f64 / frames;
+        let indirect = crate::list::take_indirect();
+        crate::gpu_profile::submission_counters(dropped, indirect, submission_us[0]);
+        let (dropped, indirect) = (dropped as f64 / frames, indirect as f64 / frames);
         let mesh_largest = MESH_GROUPS[0].swap(0, Ordering::Relaxed);
         let mesh_groups = MESH_GROUPS[1].swap(0, Ordering::Relaxed) as f64 / frames;
         let [spent, full] = [0, 1].map(|i| BUDGET_SPENT[i].swap(0, Ordering::Relaxed));
@@ -15866,7 +15878,7 @@ impl Host {
     }
 
     /// Returns the adapter's `(VendorId, DeviceId, Description)`.
-    fn dxgi_adapter_identity(&self) -> Option<(u32, u32, String)> {
+    pub(crate) fn dxgi_adapter_identity(&self) -> Option<(u32, u32, String)> {
         let adapter = self.adapter.as_ref()?;
         // SAFETY: plain DXGI descriptor query on live adapter.
         let desc = unsafe { adapter.GetDesc1() }.ok()?;

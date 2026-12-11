@@ -2788,7 +2788,9 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
         // SAFETY: an open list; both structures (and the process-lifetime positions pool)
         // live while the list holds them.
         unsafe {
+            crate::cardzones::operation(l, "layer: DXR copy input synchronization");
             l4.ResourceBarrier(&pre_barriers[..pre_len]);
+            crate::cardzones::operation(l, if compact.is_some() { "layer: DXR compact copies" } else { "layer: DXR clone copies" });
             l4.CopyRaytracingAccelerationStructure(gpu, from_gpu, how);
         }
         if !shared_immutable
@@ -3448,6 +3450,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
         let base = unsafe { out.GetGPUVirtualAddress() };
         let mut at = 0u64;
         if jobs.iter().any(|j| !j.decodes.is_empty()) {
+            crate::cardzones::operation(l, "layer: DXR index decode");
             ready.decode.bind(l);
         }
         for job in &mut jobs {
@@ -3466,6 +3469,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
             }
         }
         if jobs.iter().any(|j| !j.positions.is_empty()) {
+            crate::cardzones::operation(l, "layer: DXR vertex decode");
             ready.positions.bind(l);
         }
         for job in &mut jobs {
@@ -3529,6 +3533,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
         l.hold(Box::new(array.clone()));
         #[cfg(feature = "diagnostics")]
         count_instances(&job.described, table, offsets);
+        crate::cardzones::operation(l, "layer: DXR TLAS instance translation");
         let array_gpu = ready.copies.gpu + array.at;
         // SAFETY: an open list, live buffers.
         unsafe {
@@ -3844,6 +3849,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
         before.push(transition(&p.resource, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS));
     }
     // SAFETY: an open list; the post-build buffer is new, in the common state.
+    crate::cardzones::operation(l, "layer: DXR build input synchronization");
     unsafe { l4.ResourceBarrier(&before) };
     l.note_rt_write();
     l.used_pipeline("[layer: host ray-tracing builds]");
@@ -3852,14 +3858,26 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
         write_copies(&ready.copies, l, &jobs, &writes);
         passes = true;
     }
-    crate::cardzones::own(l, "layer: ray-tracing structure builds");
+    let split_builds = crate::gpu_profile::enabled();
+    if !split_builds {
+        crate::cardzones::own(l, "layer: ray-tracing structure builds");
+    }
     // SAFETY: an open list; the structures, scratch and inputs live while the list holds
     // them; the geometry descriptions live through the calls.
     unsafe {
         // (the post-build buffer's GPU address: a live buffer)
         let post_gpu = post.as_ref().map_or(0, |p| p.resource.GetGPUVirtualAddress());
         let mut active_scratch: Vec<(u64, u64)> = Vec::new();
-        for ((desc, _, slot), &(at, need)) in descs.iter_mut().zip(&scratch_at) {
+        let mut last_top = None;
+        for ((desc, job, slot), &(at, need)) in descs.iter_mut().zip(&scratch_at) {
+            if split_builds && last_top != Some(jobs[*job].top) {
+                let top = jobs[*job].top;
+                let label = if top { "layer: DXR TLAS builds" }
+                    else if rehydrate { "layer: DXR BLAS rehydration" }
+                    else { "layer: DXR BLAS builds and updates" };
+                crate::cardzones::own(l, label);
+                last_top = Some(top);
+            }
             let cur_start = match at {
                 Ok(title) => title,
                 Err(offset) => base + offset,
@@ -3880,6 +3898,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
             });
             l4.BuildRaytracingAccelerationStructure(desc, info.as_ref().map(std::slice::from_ref));
         }
+        crate::cardzones::operation(l, "layer: DXR build result synchronization");
         l4.ResourceBarrier(&[uav_barrier()]);
     }
     for (dest, resource, gpu, span, holds) in &tops {

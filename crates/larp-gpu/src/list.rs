@@ -1075,6 +1075,7 @@ extern "system" fn barrier(this: This, count: u32, barriers: *const Barrier) -> 
                 )
             };
             // SAFETY: an open list and live resources.
+            crate::cardzones::operation(list, "title: legacy barriers");
             unsafe { list.list.ResourceBarrier(host) };
         }
     }
@@ -1195,6 +1196,7 @@ fn copy_owned(list: &crate::host::HostList, dst: u64, src: u64, len: u64) -> boo
                 crate::regions::refused(crate::regions::Refused::Copy, dst as usize, n);
                 return true;
             };
+            crate::cardzones::operation(list, "title: GPU buffer copies");
             list.list.CopyBufferRegion(&through, 0, &from.buffer, at, len);
             list.list.ResourceBarrier(&[crate::host::transition(
                 &through,
@@ -1205,6 +1207,7 @@ fn copy_owned(list: &crate::host::HostList, dst: u64, src: u64, len: u64) -> boo
             list.list.CopyBufferRegion(&to.buffer, into, &through, 0, len);
             list.keep(&through);
         } else {
+            crate::cardzones::operation(list, "title: GPU buffer copies");
             list.list.CopyBufferRegion(&to.buffer, into, &from.buffer, at, len);
         }
     }
@@ -1271,6 +1274,7 @@ extern "system" fn copy_resource(this: This, dst: This, src: This) {
         #[cfg(feature = "diagnostics")]
         list.note_op(|| format!("copy resource {src:?} to {dst:?}"));
         // SAFETY: an open list and live textures.
+        crate::cardzones::operation(list, "title: whole texture copies");
         unsafe { list.list.CopyResource(to, from) };
     } else if let (Some((to, a)), Some((from, b))) = (
         crate::resource::buffer_bytes(dst),
@@ -1425,6 +1429,7 @@ extern "system" fn copy_texture_region(
             None => list.note_op(text),
         }
     }
+    crate::cardzones::operation(list, "title: texture region copies");
     const _: () = assert!(size_of::<CopyLocation>() == size_of::<D3D12_TEXTURE_COPY_LOCATION>());
     // SAFETY: an open list; both locations in the host's layout, naming
     // live resources; the box is the title's (same layout).
@@ -1558,6 +1563,7 @@ fn read_back(
         to.footprint = placed;
         let host_box = (!source_box.is_null()).then(|| source_box.cast::<D3D12_BOX>());
         crate::barriers::wait(list, crate::barriers::Wait::CopyBefore);
+        crate::cardzones::operation(list, "title: texture readbacks");
         // SAFETY: an open list; both locations in the host's layout, naming
         // a live texture and the live host copy, which the list keeps; the
         // footprint lies in the copy (checked above); the box is the
@@ -1588,6 +1594,7 @@ fn read_back(
             src.resource, src.footprint.offset as u32, dst.resource, dst.footprint.offset
         )
     });
+    crate::cardzones::operation(list, "title: texture readbacks");
     // SAFETY: an open list; both locations in the host's layout (asserted
     // in `copy_texture_region`), naming a live texture and our buffer, which
     // the list keeps until it is reset; the box is the title's.
@@ -1715,6 +1722,7 @@ extern "system" fn resolve(
         list.note_op(|| format!("resolve {src:?} to {dst:?} format {format}"));
         // SAFETY: an open list and live textures; the region is inside both.
         unsafe {
+            crate::cardzones::operation(list, "title: render target resolves");
             let (a, b) = (to.GetDesc(), from.GetDesc());
             let format = if crate::resource::stands_in(dst) { a.Format } else { DXGI_FORMAT(format as i32) };
             if (a.Width, a.Height) == (b.Width, b.Height) {
@@ -1794,6 +1802,7 @@ extern "system" fn clear_rtv(
     // SAFETY: an open list, a fresh view of a live texture.
     unsafe {
         uses(list, record.resource, RENDER_TARGET);
+        crate::cardzones::operation(list, "title: color clears");
         list.list.ClearRenderTargetView(rtv, color, rects);
     }
 }
@@ -1846,6 +1855,7 @@ extern "system" fn clear_dsv(
     let dsv = host.dsv(texture, record.depth_desc().as_ref());
     // SAFETY: an open list, a fresh view of a live texture.
     unsafe {
+        crate::cardzones::operation(list, "title: depth/stencil clears");
         list.list
             .ClearDepthStencilView(dsv, D3D12_CLEAR_FLAGS(flags as i32 & 3), depth, stencil, rects)
     };
@@ -1947,6 +1957,7 @@ extern "system" fn clear_uav_uint(
         note_uav_clear_use(list, &view, track, &host_res);
         // SAFETY: an open list; matching shader-visible and non-shader-visible UAV handles for `host_res`.
         unsafe {
+            crate::cardzones::operation(list, "title: UAV clears");
             list.list.ClearUnorderedAccessViewUint(
                 host_gpu,
                 host_cpu,
@@ -1982,6 +1993,7 @@ extern "system" fn clear_uav_float(
         note_uav_clear_use(list, &view, track, &host_res);
         // SAFETY: an open list; matching shader-visible and non-shader-visible UAV handles for `host_res`.
         unsafe {
+            crate::cardzones::operation(list, "title: UAV clears");
             list.list.ClearUnorderedAccessViewFloat(
                 host_gpu,
                 host_cpu,

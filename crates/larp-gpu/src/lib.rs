@@ -93,6 +93,7 @@ mod formatviews;
 mod halves;
 pub mod hdr;
 pub(crate) mod hudless;
+mod gpu_profile;
 mod host;
 mod hostcaps;
 pub mod nvapi;
