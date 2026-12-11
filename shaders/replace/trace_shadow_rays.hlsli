@@ -327,7 +327,8 @@ uint shadow_rays_body_at(ShadowRaysCandidate c, ShadowRaysPass p, SamplerState s
                 uint _12134 = asuint(_12133);
                 precise float _12135 = 0.0f + p.lod_scale;
                 uint _12140 = min((_11682 + 68u), 2147483584u) >> 2u;
-                float4 _12153 = asfloat(uint4(heap_srv_raw(_12109).Load<uint>(shifted(_12109, _12140 * 4 + 0)), heap_srv_raw(_12109).Load<uint>(shifted(_12109, (_12140 + 1u) * 4 + 0)), heap_srv_raw(_12109).Load<uint>(shifted(_12109, (_12140 + 2u) * 4 + 0)), heap_srv_raw(_12109).Load<uint>(shifted(_12109, (_12140 + 3u) * 4 + 0))));
+                // The clamped base leaves room for all four dwords and the same view shift.
+                float4 _12153 = asfloat(heap_srv_raw(_12109).Load4(shifted(_12109, _12140 * 4u)));
                 float _12157 = _12153.w;
                 uint _12165 = asuint(asfloat(heap_srv_raw(_12109).Load<uint>(shifted(_12109, (min((_11682 + 52u), 2147483584u) >> 2u) * 4 + 0))));
                 precise float _12172 = sqrt(_12127) * 0.0f;

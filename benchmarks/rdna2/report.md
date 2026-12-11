@@ -3,17 +3,18 @@
 | Report | Revision or comparison | Status | Evidence |
 | --- | --- | --- | --- |
 | B00 upstream baseline | `bd01c3c1bf38f01c8ee3ce5c5198c5e37013c1b9` | Source pinned and clean. Stock Windows release verified. Target preflight and capture pending. | Release tag, successful upstream Windows build and verified executable checksum. Target-title compatibility remains unverified. |
-| A00 measurement noise | Identical B00 executable in both arms | Pending real Windows/RDNA2 capture. | No A/A measurements. |
-| E01 and later | First profile-driven experiment against B00 | Awaiting B00 and a confirmed bottleneck. | No optimized runtime candidate exists yet. The initial commits add analysis tooling and documentation. |
+| W00 known-good control | `64810c9` (`rdna2-known-good-64810c9`) | Windows x64 gameplay verified by the tester. | 29.9 average FPS, 18.7 FPS 1% low, 32.83 ms average GPU busy. See [settings and telemetry](experiment-01.md). |
+| A00 measurement noise | Identical W00 executable in both arms | Pending matched captures. | No repeated A/A captures. |
+| [E01](experiment-01.md) | Shadow material vector read against W00 | Offline shader checks passed. Target A/B pending. | Fewer static DXIL raw buffer load instructions in all five affected shaders. |
 
-The available executor is Linux x86-64 with no `/dev/dri` device. Target-title gameplay, local Windows rebuild and runtime verification, GPU behavior and visual comparisons all remain pending. No FPS, 1% lows, frame times, GPU metrics or title telemetry were collected. Synthetic parser checks do not represent game or target hardware results.
+The available executor is Linux x86-64 with no exposed GPU. The working-control metrics came from the tester’s Windows machine. Paired capture data and visual checks for the candidate are pending.
 
 ## Preparation checks
 
 - Untouched baseline on Linux with Rust 1.98.1. `cargo test --locked -p larp-core -p larp-formats -p larp-pe -p larp-pipeline -p larp-tracy -p xtask` passed 90 tests with six upstream skips. Full workspace tests hit Windows-only dependencies on Linux. Isolated attempts also reached a Windows-only dependency declaration in `larp-game` and Windows API linkage in `larp-shader`.
 - Experimental branch. The analysis tool passed six unit tests, and a selected chain from the public PresentMon 2.3.0 legacy fixture parsed successfully. The fixture confirms header and CSV compatibility. Run thresholds were lowered solely for this short fixture. [PresentMon fixture](https://github.com/GameTechDev/PresentMon/blob/v2.3.0/Tests/Gold/test_case_0_v1.csv)
 - The upstream shader build script compiled 86 replacement shaders with Microsoft DXC 1.10.2611 on Linux. Each resulting file had DXBC container magic. Windows shader execution, validation layer checks and GPU rendering remain untested.
-- The repository's `cargo xtask policy` passed with the benchmark package. The benchmark documents use generic title terminology to meet the source tree's checked-in content policy. No runtime source, shaders, defaults or dependencies changed.
+- The repository's `cargo xtask policy` passed with the benchmark package. The benchmark documents use generic title terminology to meet the source tree's checked-in content policy. These preparation checks covered the benchmark package and the original shader set.
 
 ## Per-build report form
 

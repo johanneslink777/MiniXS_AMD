@@ -2,6 +2,8 @@
 
 Target Windows 11, Ryzen 7 5700X3D, Radeon RX 6900 XT 16 GB, 32 GB DDR4-3200 and a 2560×1440 output. Source baseline `bd01c3c1bf38f01c8ee3ce5c5198c5e37013c1b9`. See the [architecture audit, bottleneck hypotheses and roadmap](architecture.md), the [correctness matrix](correctness.md), and the [benchmark status and report form](report.md).
 
+The [E01 test plan](experiment-01.md) records the RX 6900 XT working control, rollback tag, and the settings for the first shader comparison.
+
 ## Build and stage two Windows images
 
 For the stock preflight, upstream published `MiniXS.exe` for this exact baseline commit. The annotated tag and successful release job both resolve to the pinned SHA. The downloaded executable matched the release metadata and `.sha256` sidecar at `bbd7609f1b63bbb5876464a7b7e13958cadf2594c74127d727a2cf80d8a92eac`. Its gameplay still needs verification on the target system. Use matching local release builds for a controlled source A/B if the toolchains differ. [Stock Windows release](https://github.com/Androtim/MiniXS/releases/tag/v2.1.2-rc.8) · [Windows release job](https://github.com/Androtim/MiniXS/actions/runs/48747388947)
