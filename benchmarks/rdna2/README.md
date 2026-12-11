@@ -4,6 +4,8 @@ Target Windows 11, Ryzen 7 5700X3D, Radeon RX 6900 XT 16 GB, 32 GB DDR4-3200 and
 
 ## Build and stage two Windows images
 
+For the stock preflight, upstream published `MiniXS.exe` for this exact baseline commit. The annotated tag and successful release job both resolve to the pinned SHA. The downloaded executable matched the release metadata and `.sha256` sidecar at `bbd7609f1b63bbb5876464a7b7e13958cadf2594c74127d727a2cf80d8a92eac`. Its gameplay still needs verification on the target system. Use matching local release builds for a controlled source A/B if the toolchains differ. [Stock Windows release](https://github.com/Androtim/MiniXS/releases/tag/v2.1.2-rc.8) · [Windows release job](https://github.com/Androtim/MiniXS/actions/runs/48747388947)
+
 Use an x64 Visual Studio Developer PowerShell with C++ Build Tools, MSVC, Windows SDK, Git, rustup, and PowerShell 7.4 or newer. Use identical host tools for both builds. Pin Microsoft DirectX Shader Compiler `v1.10.2611` x64 as used by the upstream CI fallback. Its `dxc_2026_11_26.zip` SHA-256 is `c3a3a2ae487b80907671eb2b141749a875fe316f50de228d1bf20eb96374f113`. Extract it outside the repository and keep `dxcompiler.dll` and `dxil.dll` in the vendor layout. [Upstream CI](../../.github/workflows/ci.yml) · [Microsoft DXC release](https://github.com/microsoft/DirectXShaderCompiler/releases/tag/v1.10.2611)
 
 From the experimental checkout, add a detached baseline checkout on a Windows machine where both refs are present. Choose an absolute staging/evidence directory outside the repository and alongside its worktrees. Run the build block once per worktree with a different `$BenchArm` and the same `$BenchRoot` and `$env:DXC`.
