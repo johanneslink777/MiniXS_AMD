@@ -102,7 +102,7 @@ struct Counters {
 
 #[derive(Default)]
 struct CopyQueue {
-    // Class order follows the named sources in host::copy_line.
+    // Class order follows the named sources in host::copy_report.
     bytes: [u64; 4],
     operations: [u64; 4],
     lists: u64,
