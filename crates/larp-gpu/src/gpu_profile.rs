@@ -32,6 +32,7 @@ pub(super) struct Window {
     pub(super) unread_submissions: u64,
     pub(super) timed_ms: [Option<f64>; 2],
     pub(super) overlap_ms: Option<f64>,
+    pub(super) position_cache: [u64; 4],
     pub(super) rows: Vec<Row>,
 }
 
@@ -328,6 +329,10 @@ fn write_sample(
             mib(shared),
             mib(shared_budget)
         )?;
+    }
+    let [geometries, triangles, vertices, saved] = window.position_cache;
+    if geometries != 0 {
+        writeln!(md, "\nIndexed DXR cache recorded {geometries} geometries, {triangles} indexed triangles and {vertices} transformed vertices, avoiding {:.2} MiB of payload writes versus expanded triangles.", mib(saved))?;
     }
     let copy = &report.counters.copy;
     writeln!(

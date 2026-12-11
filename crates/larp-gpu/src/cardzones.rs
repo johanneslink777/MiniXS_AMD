@@ -1002,6 +1002,7 @@ pub(crate) fn report() {
     let omitted = FULL.swap(0, Ordering::Relaxed);
     if profiling {
         profile.omitted_marks = omitted;
+        profile.position_cache = crate::rt::report_position_cache();
         profile.allocations_failed = QUERY_ALLOCATION_FAILED.swap(0, Ordering::Relaxed);
         profile.unread_submissions = SYNC_UNREAD.swap(0, Ordering::Relaxed);
         profile.overlap_ms = gpu_profile::calibrated_overlap(&coverage, clocks).map(|total| total / frames);
