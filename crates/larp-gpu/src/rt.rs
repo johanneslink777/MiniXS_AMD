@@ -2477,7 +2477,7 @@ struct Job {
     dest: u64,
     top: bool,
     flags: u32,
-    fast_trace_changed: bool,
+    trace_policy: rdna2::TracePolicy,
     count: u32,
     /// Bottom level: the geometry descriptions (host addresses).
     geometries: Vec<D3D12_RAYTRACING_GEOMETRY_DESC>,
@@ -2668,10 +2668,21 @@ pub(crate) fn rehydrated(list: usize, count: u32, descs: *const u8, cpu: *const 
         let _ = i;
         if let Some(mut job) = job(dest, d + 8) {
             let flags = rdna2::rehydrate_flags(job.flags, job.top, job.geometries.len(), fast_trace);
-            job.fast_trace_changed = flags != job.flags;
-            job.flags = flags;
             job.flags &= !0x20;
             size_job(ready, &mut job);
+            if flags & !0x20 != job.flags {
+                let original_flags = job.flags;
+                let original_info = job.info;
+                job.flags = flags;
+                size_job(ready, &mut job);
+                if rdna2::fits_original_result(original_info.ResultDataMaxSizeInBytes, job.info.ResultDataMaxSizeInBytes) {
+                    job.trace_policy = rdna2::TracePolicy::FastTrace;
+                } else {
+                    job.flags = original_flags;
+                    job.info = original_info;
+                    job.trace_policy = rdna2::TracePolicy::SizeRejected;
+                }
+            }
             #[cfg(feature = "diagnostics")]
             leaf_flags(&job, d, cpu as u64, i);
             jobs.push(job);
@@ -2885,7 +2896,7 @@ fn job(dest: u64, inputs: u64) -> Option<Job> {
         dest,
         top,
         flags,
-        fast_trace_changed: false,
+        trace_policy: rdna2::TracePolicy::Original,
         count,
         geometries: Vec::new(),
         decodes: Vec::new(),
@@ -3791,7 +3802,8 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
                 work.top += u64::from(job.top);
                 work.updated += u64::from(updating);
                 work.rehydrated += u64::from(rehydrate);
-                work.changed_policy += u64::from(job.fast_trace_changed);
+                work.changed_policy += u64::from(matches!(job.trace_policy, rdna2::TracePolicy::FastTrace));
+                work.size_rejected += u64::from(matches!(job.trace_policy, rdna2::TracePolicy::SizeRejected));
                 work.result_bytes += size;
                 work.scratch_bytes += need;
             }

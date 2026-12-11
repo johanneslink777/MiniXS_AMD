@@ -61,6 +61,18 @@ pub(super) fn rehydrate_flags(flags: u32, top: bool, geometries: usize, enabled:
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum TracePolicy {
+    Original,
+    FastTrace,
+    SizeRejected,
+}
+
+/// A later clone may use a title-owned allocation sized with the original flags.
+pub(super) fn fits_original_result(original: u64, candidate: u64) -> bool {
+    candidate != 0 && candidate <= original
+}
+
 /// Keep the scoped path bounded when a batch touches many resources. Duplicates are free.
 pub(super) fn add_scoped_resource<T: Clone + Eq>(scope: &mut Option<Vec<T>>, resource: &T) {
     if let Some(resources) = scope {
@@ -82,6 +94,7 @@ pub(super) struct Work {
     pub(super) updated: u64,
     pub(super) rehydrated: u64,
     pub(super) changed_policy: u64,
+    pub(super) size_rejected: u64,
     pub(super) scratch_barriers: u64,
     pub(super) scoped_batches: u64,
     pub(super) scope_fallbacks: u64,
@@ -89,7 +102,7 @@ pub(super) struct Work {
     pub(super) scratch_bytes: u64,
 }
 
-static COUNTS: [AtomicU64; 10] = [const { AtomicU64::new(0) }; 10];
+static COUNTS: [AtomicU64; 11] = [const { AtomicU64::new(0) }; 11];
 
 pub(super) fn record(work: Work) {
     let values = [
@@ -98,6 +111,7 @@ pub(super) fn record(work: Work) {
         work.updated,
         work.rehydrated,
         work.changed_policy,
+        work.size_rejected,
         work.scratch_barriers,
         work.scoped_batches,
         work.scope_fallbacks,
@@ -119,6 +133,7 @@ pub(crate) fn report(frames: f64) {
         updates,
         rehydrates,
         changed_policy,
+        size_rejected,
         scratch_barriers,
         scoped_batches,
         scope_fallbacks,
@@ -136,6 +151,7 @@ pub(crate) fn report(frames: f64) {
         updates,
         rehydrates,
         changed_policy,
+        size_rejected,
         scratch_barriers,
         scoped_batches,
         scope_fallbacks,
@@ -184,5 +200,14 @@ mod tests {
         assert!(scope.is_none());
         add_scoped_resource(&mut scope, &0);
         assert!(scope.is_none());
+    }
+
+    #[test]
+    fn fast_trace_result_needs_a_valid_size_within_original_allocation() {
+        assert!(fits_original_result(4096, 4096));
+        assert!(fits_original_result(4096, 2048));
+        assert!(!fits_original_result(4096, 4352));
+        assert!(!fits_original_result(4096, 0));
+        assert!(!fits_original_result(0, 256));
     }
 }
