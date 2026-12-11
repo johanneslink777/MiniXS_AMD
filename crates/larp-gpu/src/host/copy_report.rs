@@ -1,13 +1,12 @@
 //! Copy queue counters shared by the runtime log and GPU profile.
 
 use super::{
-    COPY_CLASSES, COPY_COUNTS, COPY_LIST_COUNT, COPY_SIGNAL_COUNT, COPY_WAITS, CopyClass, Host,
-    Ordering,
+    COPY_CLASSES, COPY_COUNTS, COPY_LIST_COUNT, COPY_SIGNAL_COUNT, COPY_WAITS, CopyClass, Ordering,
 };
 
 /// The report's line of the copy queue, per frame: copies and
 /// megabytes by [`CopyClass`], lists and fence signals, and the host
-/// submissions put behind it ([`Host::behind_copies`]) with those it had
+/// submissions put behind it ([`super::Host::behind_copies`]) with those it had
 /// not reached. Said only when there is something to say.
 pub(super) fn line(frames: f64) {
     let c: [u64; 2 * COPY_CLASSES + 2] =

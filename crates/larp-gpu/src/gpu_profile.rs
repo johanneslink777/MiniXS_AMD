@@ -456,7 +456,7 @@ mod tests {
         write_sample(&mut md, &mut tsv, sample, None).unwrap();
         let md = String::from_utf8(md).unwrap();
         let tsv = String::from_utf8(tsv).unwrap();
-        assert!(md.find("high").unwrap() < md.find("low").unwrap());
+        assert!(md.find("\n| high").unwrap() < md.find("\n| low").unwrap());
         assert!(md.contains("unavailable"));
         assert!(md.contains("Between-list gaps"));
         assert!(tsv.contains("Graphics\tgap\tqueued"));
