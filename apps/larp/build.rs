@@ -179,7 +179,7 @@ fn dxc() -> PathBuf {
 
 /// One file compiled; written beside the output and renamed, so a reader
 /// never sees half a file, and on failure the old output stays.
-fn compile(dxc: &Path, from: &Path, to: &Path, profile: &str, defines: &[&str]) -> Result<(), String> {
+fn compile(dxc: &Path, from: &Path, to: &Path, profile: &str) -> Result<(), String> {
     let part = to.with_extension("dxil.part");
     let run = Command::new(dxc)
         .args([
@@ -193,7 +193,6 @@ fn compile(dxc: &Path, from: &Path, to: &Path, profile: &str, defines: &[&str]) 
             "-O3",
             "-Qstrip_reflect",
         ])
-        .args(defines.iter().flat_map(|define| ["-D", *define]))
         .arg(from)
         .arg("-Fo")
         .arg(&part)
@@ -254,7 +253,7 @@ fn replacements() {
         let mut include = None;
         newest_include(&shaders, &mut include);
         let mut failed: Vec<String> = Vec::new();
-        let mut jobs: Vec<(&Path, PathBuf, &'static str, &'static [&'static str])> = Vec::new();
+        let mut jobs: Vec<(&Path, PathBuf, &'static str)> = Vec::new();
         let mut embed_dxil: Vec<(PathBuf, String)> = Vec::new();
         for path in &files {
             let (Some(name), Some(kind)) = (
@@ -295,27 +294,7 @@ fn replacements() {
             let up_to_date =
                 modified(&to).is_some_and(|made| Some(made) >= from && Some(made) >= include);
             if !up_to_date {
-                jobs.push((path.as_path(), to.clone(), profile, &[]));
-            }
-            let variants = profile == "cs_6_6" && std::fs::read_to_string(path)
-                .unwrap_or_else(|e| panic!("{}: {e}", path.display()))
-                .contains("#include \"rt_position_cache.hlsli\"");
-            if variants {
-                let modes: [(&str, &[&str]); 2] = [
-                    ("rdna2-optimized", &["LARP_RT_INDEXED=1"]),
-                    ("rdna2-performance", &["LARP_RT_INDEXED=1", "LARP_RT_SHORT_REFLECTIONS=1"]),
-                ];
-                for (mode, defines) in modes {
-                    let variant = format!("{mode}/{file_name}");
-                    let to = out.join(&variant);
-                    for dir in [out.join(mode), embedded_dir.join(mode)] {
-                        std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
-                    }
-                    if !modified(&to).is_some_and(|made| Some(made) >= from && Some(made) >= include) {
-                        jobs.push((path.as_path(), to.clone(), profile, defines));
-                    }
-                    embed_dxil.push((to, variant));
-                }
+                jobs.push((path.as_path(), to.clone(), profile));
             }
             embed_dxil.push((to, file_name));
         }
@@ -326,9 +305,9 @@ fn replacements() {
             const HEAVY_SHADER_BYTES: u64 = 150 * 1024;
             let (serial_jobs, parallel_jobs_list): (Vec<_>, Vec<_>) = jobs
                 .into_iter()
-                .partition(|(from, _, _, _)| std::fs::metadata(from).is_ok_and(|m| m.len() > HEAVY_SHADER_BYTES));
-            for (from, to, profile, defines) in serial_jobs {
-                if let Err(e) = compile(&compiler, from, &to, profile, defines) {
+                .partition(|(from, _, _)| std::fs::metadata(from).is_ok_and(|m| m.len() > HEAVY_SHADER_BYTES));
+            for (from, to, profile) in serial_jobs {
+                if let Err(e) = compile(&compiler, from, &to, profile) {
                     failed.push(e);
                 }
             }
@@ -341,10 +320,10 @@ fn replacements() {
                         scope.spawn(|| {
                             loop {
                                 let index = next.fetch_add(1, Ordering::Relaxed);
-                                let Some(&(from, ref to, profile, defines)) = parallel_jobs_list.get(index) else {
+                                let Some(&(from, ref to, profile)) = parallel_jobs_list.get(index) else {
                                     break;
                                 };
-                                if let Err(e) = compile(&compiler, from, to, profile, defines) {
+                                if let Err(e) = compile(&compiler, from, to, profile) {
                                     compile_failed.lock().unwrap().push((index, e));
                                 }
                             }

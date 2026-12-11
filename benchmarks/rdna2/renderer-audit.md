@@ -1,0 +1,42 @@
+# RDNA2 renderer rollback and capture
+
+## Result from the RX 6900 XT
+
+The executable SHA-256 in the Launcher settings matches build `8abbabf`. The runtime logged `mode=Performance` and `indexed=true`. I extracted the embedded shaders from the matching executable and checked their byte lengths and FNV-1 hashes against the runtime. All 86 logged replacements matched, including all six Performance reflection variants. This rules out accidentally testing the Compatibility shader family. Loading a shader during pipeline warmup does not establish that it was dispatched during gameplay.
+
+The Launcher reported 27.9 median FPS across 27 windows with at least 500 draws per frame, and the tester reported substantially worse visuals without a noticeable throughput gain. Peak local usage was 10,200 MiB against a reported 15,569 MiB budget. Each window uses the runtime's frame totals. The threshold admitted an early transition, and video playback appeared within the run. The report is useful as a failure record and lacks a matched performance comparison. FSR 4.1.2 reported a context maximum of 1280×720 rendering and 2560×1440 output. The context maximum is distinct from the actual render extent on each dispatch. Frame generation was off.
+
+The line marked `0.0 ms on the GPU` is derived from submission-side waiting in `SUBMISSION_US[1]`. It is not a GPU execution timestamp. Median preparing time was 7.2 ms across reporting windows and can overlap GPU work. The supplied logs have no `LARP_CARD_TIMES` pass report, calibrated queue overlap or driver counters. The prior 34.62 ms control GPU-busy measurement supports investigating GPU work. It does not identify a pass, nor is it a matched baseline for this run.
+
+## Descriptor warning
+
+At 20:36:04 UTC the ordinary buffer SRV path rejected an offset of 61,984 bytes for a 12-byte element. That offset leaves a remainder of 4 and lies below the first 64 KiB alternate grid. The run logged `CreateByteOffsetViewsSupported=false`. The warning is emitted once at this call site, so the single line is not a count of the affected descriptors. Its offset, element size and absence of a usable grid explain the refusal. It omits the resource identity, whether this particular view came from the fed heap, and which shader used it. Twelve-byte typed buffers include the shadow classifier's entity boxes, but that example is not enough to identify this descriptor. [Descriptor path](../../crates/larp-gpu/src/descriptor/host.rs) · [Element grids](../../crates/larp-gpu/src/shadow.rs)
+
+The warning path already exists byte for byte in `64810c9`. The rejected cache reader used root UAVs on the positions pool and instance arrays. The descriptor warning is from a CPU-side SRV created from a title shadow buffer. There is no direct code path from the cache's data layout to that alignment check. The supplied run cannot establish whether the same scene emits this warning on the baseline or whether that view affects visible output. Correcting it requires identifying the consuming descriptor and its real buffer ownership. Moving the view to the nearest aligned element would change the bytes read and is not a valid fix.
+
+## Source decision
+
+The renderer branch restores the original reflection shader sources, full ray distance, expanded DXR side-buffer layout and original shader-loading path. The earlier capture infrastructure and the XeSS correction for distinct depth and motion-vector extents are retained. The published profiling and rollback artifacts remain available. No additional executable is needed to collect the next capture.
+
+## Evidence required before another performance change
+
+I disassembled all 86 shipped full-fidelity replacement shaders identified in this log. They include 84 compute programs, 71 programs with wave calls, 64 with inline ray queries, and 26 with `dx.op.barrier` sites. Three shader examples, `ffd9788ba9fec033`, `1250dc0656b3c091` and `7ec122fc9eedf367`, have 2,187, 2,042 and 1,987 static `rawBufferLoad` call sites respectively. The six Performance variants have the same counts of inline trace and proceed call sites as their originals. The distance cap changes traversal extent. It does not remove a pass or shader dispatch. Static call sites include mutually exclusive paths and do not measure executed memory traffic, AMD ISA or elapsed time. The 19,388 shader-cache hits at startup indicate the much broader translated corpus the logs cannot characterize. The logged `shader replaced` lines likewise contain no steady-state invocation count.
+
+The existing DXIL translator already does dead-code and control-flow cleanup, descriptor reuse and hoisting, raw SRV load narrowing and coalescing, and barriers elimination where dependence analysis permits. A global optimizer tweak would overlap those passes and could move work between register pressure, cache traffic and wave execution. The strongest next evidence is a large timed draw or dispatch family and the corresponding AMD wave width, register count, VMEM stalls and occupancy. That evidence can justify targeting repeated descriptor walks, branches that diverge on the actual workload, or another amplified cost. [Translator optimization passes](../../crates/larp-shader/src/emit/bitcode/opt.rs) · [GPUOpen RDNA guidance](https://gpuopen.com/learn/rdna-performance-guide/)
+
+Prioritize the following based on the capture:
+
+| If the capture shows | Inspect next |
+| --- | --- |
+| Large work ranges for the same shaders across gameplay | Correlate shader hashes with RGP events and actual Radeon machine code. Identify repeated work on the hot path before proposing a compiler change. |
+| Large layer-owned copy, format-conversion, or depth-twin ranges | Walk producer/consumer resource uses and lifetimes. Target a measured duplicate conversion or full-surface copy whose contents can be reused safely. |
+| Large compute ranges aligned with graphics-queue gaps | Compare both queues on the same hardware timeline. Look for an independent producer, spare resources, and measured wait costs before changing placement. |
+| Large fence-related gaps with little actual work ready | Trace the specific copy, graphics or compute dependency and measure why the receiving queue is stalled. Keep barriers that protect title resource visibility and aliasing. |
+
+Vulkan is plausible as a comparison route via the existing Wine/vkd3d-proton backend. It translates D3D12 into Vulkan and can exercise an alternative AMD driver/compiler stack such as RADV. A result across Windows and Linux would include OS, driver and presentation differences, and would first need matching settings and visual checks with frame generation off. A native Vulkan backend would require replacing substantial command recording, descriptor and resource-state handling, DXR, DXIL handling and the existing D3D12 presentation integrations, including XeSS FG. The current evidence gives no GPU-time budget a Vulkan rewrite would recover. Keep native D3D12 as the comparison baseline and consider a backend prototype only if profiling identifies a material driver-specific cost. [vkd3d-proton](https://github.com/HansKristian-Work/vkd3d-proton) · [RADV](https://docs.mesa3d.org/drivers/radv.html) · [XeSS FG D3D12 API](https://github.com/intel/xess/blob/main/inc/xess_fg/xefg_swapchain_d3d12.h)
+
+## One capture using the existing full-quality profiling build
+
+1. Use the existing `d64bdf8` Windows executable with the working Launcher preset and original SDK dependencies. Remove the `LARP_RDNA2_MODE` override. Keep the Series X preset, 1440p output, the same actual FSR render scale, hardware RT enabled and frame generation off. [Existing diagnostic build](https://github.com/johanneslink777/MiniXS_AMD/actions/runs/48860866750/artifacts/16563486314)
+2. Load a save, let the scene warm, then play one repeatable 60-second route. Stay in gameplay for five additional seconds before quitting. Profiling starts automatically.
+3. Share the matching latest `MiniXS-GPU-*.md` and `.tsv` pair from `%LOCALAPPDATA%\larp\data\gpu-profiles` or from the `gpu-profiles` subfolder under the preset's `LARP_DATA_DIR`. The session log gives the exact output path on the `GPU profile report started` line. The pair is enough to rank timing ranges. If Radeon Developer Panel is already installed, one RGP capture of a representative gameplay frame from the same route adds hardware events and counter detail. [Radeon GPU Profiler](https://gpuopen.com/rgp/)

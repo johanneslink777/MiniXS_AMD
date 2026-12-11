@@ -108,7 +108,18 @@ RWByteAddressBuffer rt_counts : register(u252, space1);
 #define RT_COUNTS_AT 34000u
 // The pool address of triangle `primitive` of geometry `geometry` in the copy at `copy`, or
 // RT_NONE (no copy, or no such triangle in it).
-#include "rt_position_cache.hlsli"
+uint rt_triangle(uint copy, uint geometry, uint primitive)
+{
+    if (copy == RT_NONE)
+        return RT_NONE;
+    uint geometries = rt_pool.Load(copy);
+    if (geometry >= geometries)
+        return RT_NONE;
+    uint2 first = rt_pool.Load2(copy + 4u + 4u * geometry);
+    if (primitive >= first.y - first.x)
+        return RT_NONE;
+    return copy + 4u * (geometries + 2u) + 36u * (first.x + primitive);
+}
 // Adds the active lanes where `lanes` holds to counter `i`, once a wave.
 void rt_count(uint i, bool lanes)
 {
@@ -816,7 +827,7 @@ void comp_main()
                                     float rq_tmax = asfloat(1176256512u);
                                     if ((0.0f < rq_tmax) && !any(isnan(rq_o)) && !any(isnan(rq_d)))
                                     {
-                                        RayDesc rq_ray = { rq_o, 0.0f, rq_d, rt_reflection_limit(rq_tmax) };
+                                        RayDesc rq_ray = { rq_o, 0.0f, rq_d, rq_tmax };
                                         RayQuery<RAY_FLAG_CULL_BACK_FACING_TRIANGLES> rq;
                                         rq.TraceRayInline(scene0, RAY_FLAG_CULL_BACK_FACING_TRIANGLES, _973, rq_ray);
                                         while (rq.Proceed())
@@ -1779,7 +1790,9 @@ void comp_main()
                                                 uint _11640 = asuint(_11637.x);
                                                 uint _11650 = min((_193 + _11640), 999999u);
                                                 uint _11655 = min((asuint(_11637.y) + (_11603 & 65535u)), 2147483584u) >> 2u;
-                                                RT_LOAD_COMPONENTS(_11657, _11660, _11663, rq1_tri, 12u);
+                                                uint _11657 = rt_pool.Load(rq1_tri + 12u);
+                                                uint _11660 = rt_pool.Load(rq1_tri + 12u + 4u);
+                                                uint _11663 = rt_pool.Load(rq1_tri + 12u + 8u);
                                                 float3 _11665 = asfloat(uint3(_11657, _11660, _11663));
                                                 float _11666 = _11665.x;
                                                 float _11668 = _11665.y;
@@ -1791,7 +1804,9 @@ void comp_main()
                                                 uint _11697 = asuint(_11694.x);
                                                 uint _11707 = min((_193 + _11697), 999999u);
                                                 uint _11712 = min((asuint(_11694.y) + (_11612 & 65535u)), 2147483584u) >> 2u;
-                                                RT_LOAD_COMPONENTS(_11714, _11717, _11720, rq1_tri, 0u);
+                                                uint _11714 = rt_pool.Load(rq1_tri + 0u);
+                                                uint _11717 = rt_pool.Load(rq1_tri + 0u + 4u);
+                                                uint _11720 = rt_pool.Load(rq1_tri + 0u + 8u);
                                                 float3 _11722 = asfloat(uint3(_11714, _11717, _11720));
                                                 float _11723 = _11722.x;
                                                 float _11725 = _11722.y;
@@ -1802,7 +1817,7 @@ void comp_main()
                                                 uint _11746 = asuint(_11743.x);
                                                 uint _11756 = min((_193 + _11746), 999999u);
                                                 uint _11761 = min((asuint(_11743.y) + (_11621 & 65535u)), 2147483584u) >> 2u;
-                                                float3 _11771 = asfloat(rt_vertex(rq1_tri, 24u));
+                                                float3 _11771 = asfloat(rt_pool.Load3(rq1_tri + 24u));
                                                 rt_count(2u, !(dot(cross(_11665 - _11722, _11771 - _11722), cross(_11665 - _11722, _11771 - _11722)) > 0.0f));
                                                 float _11772 = _11771.x;
                                                 float _11774 = _11771.y;
@@ -2511,7 +2526,7 @@ void comp_main()
                                     float rq_tmax = asfloat(1176256512u);
                                     if ((0.0f < rq_tmax) && !any(isnan(rq_o)) && !any(isnan(rq_d)))
                                     {
-                                        RayDesc rq_ray = { rq_o, 0.0f, rq_d, rt_reflection_limit(rq_tmax) };
+                                        RayDesc rq_ray = { rq_o, 0.0f, rq_d, rq_tmax };
                                         RayQuery<RAY_FLAG_CULL_BACK_FACING_TRIANGLES> rq;
                                         rq.TraceRayInline(scene0, RAY_FLAG_CULL_BACK_FACING_TRIANGLES, _973, rq_ray);
                                         while (rq.Proceed())
@@ -3434,7 +3449,9 @@ void comp_main()
                                                 uint _6041 = asuint(_6038.x);
                                                 uint _6051 = min((_193 + _6041), 999999u);
                                                 uint _6056 = min((asuint(_6038.y) + (_6004 & 65535u)), 2147483584u) >> 2u;
-                                                RT_LOAD_COMPONENTS(_6058, _6061, _6064, rq2_tri, 12u);
+                                                uint _6058 = rt_pool.Load(rq2_tri + 12u);
+                                                uint _6061 = rt_pool.Load(rq2_tri + 12u + 4u);
+                                                uint _6064 = rt_pool.Load(rq2_tri + 12u + 8u);
                                                 float3 _6066 = asfloat(uint3(_6058, _6061, _6064));
                                                 float _6067 = _6066.x;
                                                 float _6069 = _6066.y;
@@ -3446,7 +3463,9 @@ void comp_main()
                                                 uint _6098 = asuint(_6095.x);
                                                 uint _6108 = min((_193 + _6098), 999999u);
                                                 uint _6113 = min((asuint(_6095.y) + (_6013 & 65535u)), 2147483584u) >> 2u;
-                                                RT_LOAD_COMPONENTS(_6115, _6118, _6121, rq2_tri, 0u);
+                                                uint _6115 = rt_pool.Load(rq2_tri + 0u);
+                                                uint _6118 = rt_pool.Load(rq2_tri + 0u + 4u);
+                                                uint _6121 = rt_pool.Load(rq2_tri + 0u + 8u);
                                                 float3 _6123 = asfloat(uint3(_6115, _6118, _6121));
                                                 float _6124 = _6123.x;
                                                 float _6126 = _6123.y;
@@ -3457,7 +3476,7 @@ void comp_main()
                                                 uint _6147 = asuint(_6144.x);
                                                 uint _6157 = min((_193 + _6147), 999999u);
                                                 uint _6162 = min((asuint(_6144.y) + (_6022 & 65535u)), 2147483584u) >> 2u;
-                                                float3 _6172 = asfloat(rt_vertex(rq2_tri, 24u));
+                                                float3 _6172 = asfloat(rt_pool.Load3(rq2_tri + 24u));
                                                 rt_count(5u, !(dot(cross(_6066 - _6123, _6172 - _6123), cross(_6066 - _6123, _6172 - _6123)) > 0.0f));
                                                 float _6173 = _6172.x;
                                                 float _6175 = _6172.y;
@@ -5280,7 +5299,7 @@ void comp_main()
                                         float rq_tmax = asfloat(_14579);
                                         if ((0.0f < rq_tmax) && !any(isnan(rq_o)) && !any(isnan(rq_d)))
                                         {
-                                            RayDesc rq_ray = { rq_o, 0.0f, rq_d, rt_reflection_limit(rq_tmax) };
+                                            RayDesc rq_ray = { rq_o, 0.0f, rq_d, rq_tmax };
                                             RayQuery<RAY_FLAG_FORCE_NON_OPAQUE> rq;
                                             rq.TraceRayInline(scene1, RAY_FLAG_FORCE_NON_OPAQUE, 255u, rq_ray);
                                             while (rq.Proceed())

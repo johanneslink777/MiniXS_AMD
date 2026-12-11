@@ -2,11 +2,13 @@
 
 | Report | Revision or comparison | Status | Evidence |
 | --- | --- | --- | --- |
-| B00 upstream baseline | `bd01c3c1bf38f01c8ee3ce5c5198c5e37013c1b9` | Source pinned and clean. Stock Windows release verified. Target preflight and capture pending. | Release tag, successful upstream Windows build and verified executable checksum. Target-title compatibility remains unverified. |
-| A00 measurement noise | Identical B00 executable in both arms | Pending real Windows/RDNA2 capture. | No A/A measurements. |
-| E01 and later | First profile-driven experiment against B00 | Awaiting B00 and a confirmed bottleneck. | No optimized runtime candidate exists yet. The initial commits add analysis tooling and documentation. |
+| B00 upstream baseline | `bd01c3c1bf38f01c8ee3ce5c5198c5e37013c1b9` | Source pinned and stock Windows release verified. The tester reported correct rendering. Matched performance reference pending. | Official `v2.1.2` and known-good fork build are available for comparison. |
+| A00 measurement noise | Identical B00 executable in both arms | Pending matching A/A capture. | No A/A measurements. |
+| Control and E01 | `64810c9` / `789f399` | 28.5 versus 27.2 average FPS, with unequal workloads. | Control GPU busy was 34.62 ms. E01 submitted 8.9% more draws. |
+| E02 and E03 | `d851b6a` | Tester saw no noticeable FPS improvement in either mode. | Target observations. |
+| Renderer Performance | `8abbabf` | Rejected for visual regressions with little perceived FPS change. Source rollback restores upstream reflections and DXR pool layout. | 27.9 median FPS over 27 selected log windows. Peak local usage 10,200 MiB. [Runtime audit and capture steps](renderer-audit.md) |
 
-The available executor is Linux x86-64 with no `/dev/dri` device. Target-title gameplay, local Windows rebuild and runtime verification, GPU behavior and visual comparisons all remain pending. No FPS, 1% lows, frame times, GPU metrics or title telemetry were collected. Synthetic parser checks do not represent game or target hardware results.
+The Linux executor cannot measure RX 6900 XT gameplay. The target observations above come from the tester or the supplied session logs. Use the full-quality `d64bdf8` diagnostic artifact to identify the dominant timed passes before starting another rendering change.
 
 ## Preparation checks
 

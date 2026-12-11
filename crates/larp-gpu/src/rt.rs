@@ -109,9 +109,6 @@ use crate::askwhy::{Ask, Who};
 use crate::host::{HostList, host, transition};
 use crate::sparse::{Class, Span, Sparse};
 
-mod position_cache;
-pub(crate) use position_cache::report as report_position_cache;
-
 /// The pool's size, `LARP_RT_POSITIONS_MB` (MiB, 1 to 4095: a pool offset is a dword),
 /// default [`POOL_MB`]. The triangles alive are not known before a run counts them; the report
 /// says the pool's most used.
@@ -184,8 +181,6 @@ struct Copies {
     gpu: u64,
     /// Our pass that writes a bottom level's copy ([`TRIANGLES`]).
     triangles: Pass,
-    /// A writer for mixed expanded and indexed geometry ranges.
-    indexed_triangles: Option<Pass>,
     /// Our pass that copies a range of the pool to another ([`COPY`]).
     copy: Pass,
     /// [`INSTANCES`], which also writes the instance array.
@@ -433,17 +428,14 @@ fn make_ready() -> Option<Ready> {
     let decode = pass(&host.device, "packed indices", DECODE, &DECODE_ROOT)?;
     let positions = pass(&host.device, "quantised positions", POSITIONS, &DECODE_ROOT)?;
     let size = pool_bytes();
-    let indexed = crate::shader_replace::indexed_positions()
-        && !crate::host::on_wine()
-        && host.dxgi_adapter_identity().is_some_and(|(vendor, device, _)| crate::host::is_amd_rdna2_adapter(vendor, device));
-    let Some(copies) = make_copies(&host.device, size, indexed) else {
+    let Some(copies) = make_copies(&host.device, size) else {
         tracing::warn!(
             mb = size >> 20,
             "host ray tracing: the positions' pool or passes could not be made (its size: LARP_RT_POSITIONS_MB)"
         );
         return None;
     };
-    tracing::info!(mb = size >> 20, indexed = copies.indexed_triangles.is_some(), "host ray tracing: on, the triangles' positions are copied into a pool");
+    tracing::info!(mb = size >> 20, "host ray tracing: on, the triangles' positions are copied into a pool");
     let counts_bytes = COUNTS_BYTES;
     #[cfg(feature = "diagnostics")]
     let (counts, counts_data) = match counts_heap_for(true) {
@@ -485,12 +477,8 @@ fn make_ready() -> Option<Ready> {
 /// pool is a reserved buffer ([`Sparse`], chunks of [`POOL_CHUNK`]): a run uses what its
 /// triangles need of it, and its offsets stay where they are. Where one cannot be made it is
 /// made whole.
-fn make_copies(device: &ID3D12Device, size: u64, indexed: bool) -> Option<Copies> {
+fn make_copies(device: &ID3D12Device, size: u64) -> Option<Copies> {
     let triangles = pass(device, "triangle positions", TRIANGLES, &TRIANGLES_ROOT)?;
-    let indexed_triangles = indexed.then(|| {
-        let source = format!("#define LARP_INDEXED_WRITER 1\n{TRIANGLES}");
-        pass(device, "indexed triangle positions", &source, &TRIANGLES_ROOT)
-    }).flatten();
     let copy = pass(device, "copies of positions", COPY, &COPY_ROOT)?;
     let instances = pass(device, "instances with their copies", INSTANCES, &INSTANCES_ROOT)?;
     const WHAT: &str = "ray tracing positions' pool";
@@ -509,7 +497,7 @@ fn make_copies(device: &ID3D12Device, size: u64, indexed: bool) -> Option<Copies
     // SAFETY: a live buffer.
     let gpu = unsafe { pool.GetGPUVirtualAddress() };
     *ranges() = Some(Pool::new(size, sparse));
-    Some(Copies { pool, gpu, triangles, indexed_triangles, copy, instances })
+    Some(Copies { pool, gpu, triangles, copy, instances })
 }
 
 /// The first dwords of the counts buffer: the sites' counters, the instance misses, then the
@@ -564,9 +552,8 @@ const fn counts_heap_for(diagnostics: bool) -> CountsHeap {
 ///
 /// A copy: dword 0 the geometries G, dwords 1 to G the first triangle of each geometry, dword
 /// G + 1 the triangles; from byte 4 (G + 2) 36 bytes a triangle, its three vertices' float3 in
-/// the order of its indices, after the geometry's Transform3x4 (the bottom level's space).
-/// Reflection shaders with the indexed reader can also take a mixed range with a tagged
-/// header (see [`position_cache`]). An array: one dword an instance, in the top level's instance order: the pool offset of the
+/// the order of its indices, after the geometry's Transform3x4 (the bottom level's space). An
+/// array: one dword an instance, in the top level's instance order: the pool offset of the
 /// copy of the bottom level the instance names, or [`NONE`].
 pub(crate) struct Range {
     at: u64,
@@ -3592,7 +3579,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
     let mut scratch_at: Vec<(Result<u64, u64>, u64)> = Vec::new();
     let mut scratch_len = 0u64;
     // The bottom levels' copies to write (job, range).
-    let mut writes: Vec<PositionWrite> = Vec::new();
+    let mut writes: Vec<(usize, Arc<Range>)> = Vec::new();
     // A qword of the call's post-build buffer for each structure built with ALLOW_COMPACTION
     // (one taken by a structure skipped below stays unused).
     let post = {
@@ -3717,23 +3704,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
             let range = if job.top {
                 job.array.clone()
             } else {
-                let (expanded_bytes, triangles) = copy_len(&job.geometries);
-                let allow_update = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_UPDATE.0 as u32;
-                let layout = if ready.copies.indexed_triangles.is_some() && !update && flags & allow_update == 0 {
-                    position_cache::layout(job.geometries.iter().map(|geometry| {
-                        // SAFETY: only triangle descriptions are admitted by `geometry`.
-                        let triangle = unsafe { geometry.Anonymous.Triangles };
-                        position_cache::Geometry {
-                            triangles: triangles_of(geometry),
-                            vertices: triangle.VertexCount,
-                            indexed: matches!(triangle.IndexFormat, DXGI_FORMAT_R16_UINT | DXGI_FORMAT_R32_UINT)
-                                && triangle.IndexBuffer != 0,
-                        }
-                    }))
-                } else {
-                    None
-                };
-                let len = layout.as_ref().map_or(expanded_bytes, |layout| layout.bytes);
+                let (len, triangles) = copy_len(&job.geometries);
                 let own = m
                     .get(&job.dest)
                     .filter(|s| s.gpu == gpu)
@@ -3749,7 +3720,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
                     allocate(len, triangles, false)
                 };
                 if let Some(r) = &range {
-                    writes.push(PositionWrite { job: k, range: r.clone(), layout });
+                    writes.push((k, r.clone()));
                 }
                 range
             };
@@ -4115,33 +4086,16 @@ fn instance_array(job: &Job) -> Option<Arc<Range>> {
     made
 }
 
-struct PositionWrite {
-    job: usize,
-    range: Arc<Range>,
-    layout: Option<position_cache::Layout>,
-}
-
-/// Records [`TRIANGLES`] for each bottom level of `writes`:
+/// Records [`TRIANGLES`] for each bottom level of `writes` (its job in `jobs`, its range):
 /// one dispatch a geometry, from the geometry descriptions as the build takes them (the
 /// decoded indices and positions in place of the console's formats).
-fn write_copies(copies: &Copies, l: &HostList, jobs: &[Job], writes: &[PositionWrite]) {
+fn write_copies(copies: &Copies, l: &HostList, jobs: &[Job], writes: &[(usize, Arc<Range>)]) {
     l.used_pipeline("[layer: position copies]");
-    let mut previous_indexed = None;
+    crate::cardzones::own(l, "layer: position copies for the builds");
+    copies.triangles.bind(l);
     let align = |a: u64| (a & !15, (a & 15) as u32);
-    for write in writes {
-        let indexed = write.layout.is_some();
-        if previous_indexed != Some(indexed) {
-            let (pass, label) = if indexed {
-                (copies.indexed_triangles.as_ref().expect("layout needs indexed writer"), "layer: indexed DXR position copies")
-            } else {
-                (&copies.triangles, "layer: position copies for the builds")
-            };
-            crate::cardzones::own(l, label);
-            pass.bind(l);
-            previous_indexed = Some(indexed);
-        }
-        let job = &jobs[write.job];
-        let range = &write.range;
+    for (k, range) in writes {
+        let job = &jobs[*k];
         let geometries = job.geometries.len() as u32;
         let mut first = 0u32;
         for (g, d) in job.geometries.iter().enumerate() {
@@ -4160,10 +4114,6 @@ fn write_copies(copies: &Copies, l: &HostList, jobs: &[Job], writes: &[PositionW
             let (ib, ibias) = align(if index_size != 0 && t.IndexBuffer != 0 { t.IndexBuffer } else { any });
             let (tf, tbias) = align(if t.Transform3x4 != 0 { t.Transform3x4 } else { any });
             let groups = triangles.div_ceil(64).clamp(1, MOST_GROUPS);
-            let (position_start, triangle_start) = write.layout.as_ref().map_or((0, 0), |layout| {
-                let payload = &layout.payloads[g];
-                (payload.position_start, payload.triangle_start)
-            });
             let constants = [
                 triangles,
                 first,
@@ -4178,8 +4128,8 @@ fn write_copies(copies: &Copies, l: &HostList, jobs: &[Job], writes: &[PositionW
                 u32::from(t.Transform3x4 != 0),
                 tbias,
                 groups * 64,
-                position_start,
-                triangle_start,
+                0,
+                0,
                 0,
             ];
             // SAFETY: an open list; the inputs live while the list holds them (their copies, the
@@ -4193,9 +4143,6 @@ fn write_copies(copies: &Copies, l: &HostList, jobs: &[Job], writes: &[PositionW
                 l.list.Dispatch(groups, 1, 1);
             }
             first += triangles;
-        }
-        if let Some(layout) = &write.layout {
-            layout.record();
         }
         l.hold(Box::new(range.clone()));
         POS[X_WRITTEN].fetch_add(1, Ordering::Relaxed);
@@ -4540,7 +4487,7 @@ cbuffer C : register(b0) {
     uint triangles; uint first; uint geometry; uint geometries;
     uint format; uint stride; uint vertices; uint vbias;
     uint index_size; uint ibias; uint transform; uint tbias;
-    uint threads; uint position_start; uint triangle_start; uint unused2;
+    uint threads; uint unused0; uint unused1; uint unused2;
 };
 ByteAddressBuffer vb : register(t0);
 ByteAddressBuffer ib : register(t1);
@@ -4587,14 +4534,9 @@ float3 placed(float3 p, float4 r0, float4 r1, float4 r2) {
 [numthreads(64, 1, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
     if (id.x == 0u) {
-#if defined(LARP_INDEXED_WRITER)
-        if (geometry == 0u) outb.Store(0u, geometries | 0x80000000u);
-        outb.Store2(4u + 8u * geometry, uint2(triangle_start | uint(position_start != 0u), triangles));
-#else
         if (geometry == 0u) outb.Store(0u, geometries);
         outb.Store(4u + 4u * geometry, first);
         if (geometry + 1u == geometries) outb.Store(8u + 4u * geometry, first + triangles);
-#endif
     }
     float4 r0 = float4(0.0, 0.0, 0.0, 0.0);
     float4 r1 = float4(0.0, 0.0, 0.0, 0.0);
@@ -4604,29 +4546,12 @@ void main(uint3 id : SV_DispatchThreadID) {
         r1 = asfloat(tf.Load4(tbias + 16u));
         r2 = asfloat(tf.Load4(tbias + 32u));
     }
-#if defined(LARP_INDEXED_WRITER)
-    if (position_start != 0u) {
-        // Vertex and primitive writers fill disjoint parts of the range. Each
-        // primitive can compute its offsets without reading those positions.
-        for (uint v = id.x; v < vertices; v += threads) {
-            outb.Store3(position_start + 12u * v, asuint(placed(vertex(v), r0, r1, r2)));
-        }
-        for (uint t = id.x; t < triangles; t += threads) {
-            uint3 indices = min(uint3(index_of(3u * t), index_of(3u * t + 1u), index_of(3u * t + 2u)), vertices - 1u);
-            uint at = triangle_start + 12u * t;
-            outb.Store3(at, at - (position_start + 12u * indices));
-        }
-        return;
-    }
-    uint area = triangle_start;
-#else
-    uint area = 4u * (geometries + 2u) + 36u * first;
-#endif
+    uint area = 4u * (geometries + 2u);
     for (uint t = id.x; t < triangles; t += threads) {
         float3 p0 = placed(vertex(index_of(3u * t)), r0, r1, r2);
         float3 p1 = placed(vertex(index_of(3u * t + 1u)), r0, r1, r2);
         float3 p2 = placed(vertex(index_of(3u * t + 2u)), r0, r1, r2);
-        uint at = area + 36u * t;
+        uint at = area + 36u * (first + t);
         outb.Store3(at, asuint(p0));
         outb.Store3(at + 12u, asuint(p1));
         outb.Store3(at + 24u, asuint(p2));
@@ -5679,15 +5604,13 @@ mod triangles_tests {
 
         // Compile the built-in cs_5_1 shader via D3DCompile to verify syntax and
         // register bindings without needing a GPU device.
-        let indexed = format!("#define LARP_INDEXED_WRITER 1\n{TRIANGLES}");
-        for source in [TRIANGLES, indexed.as_str()] {
         let mut code: Option<ID3DBlob> = None;
         let mut errors: Option<ID3DBlob> = None;
         // SAFETY: static source string and entry/target literals live for the call.
         let res = unsafe {
             D3DCompile(
-                source.as_ptr().cast(),
-                source.len(),
+                TRIANGLES.as_ptr().cast(),
+                TRIANGLES.len(),
                 PCSTR::null(),
                 None,
                 None,
@@ -5703,7 +5626,6 @@ mod triangles_tests {
         let blob = code.expect("compiled DXBC blob");
         // SAFETY: valid COM blob returned by D3DCompile.
         assert!(unsafe { blob.GetBufferSize() } > 0);
-        }
     }
 
     #[test]

@@ -70,14 +70,8 @@ pub fn stage_name(stage: HwStage) -> Option<&'static str> {
     }
 }
 
-mod rdna2;
-
-pub(crate) fn indexed_positions() -> bool {
-    rdna2::indexed_positions()
-}
-
 /// A resource bound by register, as `PSV0` lists it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy)]
 struct Binding {
     /// PSV resource type: 1 sampler, 2 CBV, 3 to 5 SRV (typed, raw,
     /// structured), 6 to 9 UAV (the same, and structured with a counter).
@@ -305,13 +299,9 @@ pub fn open() -> Result<(), String> {
             }
             let read_embedded_with_id = |entries| {
                 // Embedded replacement bytes are already hashed in `manifest::Parts::exe`.
-                let (files, identity) = rdna2::embedded(entries)?;
-                let _ = READ_IDENTITY.set(*blake3::hash(identity).as_bytes());
-                Ok(files)
+                let _ = READ_IDENTITY.set(*blake3::hash(b"embedded").as_bytes());
+                read_embedded(entries)
             };
-            if rdna2::wants_embedded() && let Some(entries) = EMBEDDED.get().copied() {
-                return read_embedded_with_id(entries);
-            }
             match disk_folder() {
                 Ok(Some(dir)) => {
                     let _ = READ_IDENTITY.set(folder_identity(b"disk-dir", &dir));
@@ -422,7 +412,6 @@ fn read(dir: &Path) -> Result<HashMap<(ReplacementHash, &'static str), File>, St
 fn read_embedded(entries: &[(&'static str, &'static [u8])]) -> Result<HashMap<(ReplacementHash, &'static str), File>, String> {
     let mut wrapped: Vec<SourceEntry> = entries
         .iter()
-        .filter(|(name, _)| !name.contains('/'))
         .map(|&(name, bytes)| SourceEntry::Embedded { name, bytes })
         .collect();
     wrapped.sort_by(|a, b| a.file_name().cmp(b.file_name()));

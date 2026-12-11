@@ -1,8 +1,6 @@
 # MiniXS RDNA2 benchmark protocol
 
-For the Windows performance experiment, see the [RDNA2 renderer modes](renderer.md).
-
-For the diagnostic Windows build and one-session capture steps, see the [RDNA2 overhaul](overhaul.md).
+For the renderer rollback and one-session Windows GPU capture, see the [RDNA2 runtime audit](renderer-audit.md).
 
 Target Windows 11, Ryzen 7 5700X3D, Radeon RX 6900 XT 16 GB, 32 GB DDR4-3200 and a 2560×1440 output. Source baseline `bd01c3c1bf38f01c8ee3ce5c5198c5e37013c1b9`. See the [architecture audit, bottleneck hypotheses and roadmap](architecture.md), the [correctness matrix](correctness.md), and the [benchmark status and report form](report.md).
 
