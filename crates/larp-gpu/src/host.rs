@@ -15850,6 +15850,13 @@ impl Host {
             .is_some_and(|d| d.VendorId == 0x1002)
     }
 
+    pub(crate) fn is_amd_rdna2(&self) -> bool {
+        self.adapter
+            .as_ref()
+            .and_then(|a| unsafe { a.GetDesc1() }.ok())
+            .is_some_and(|d| is_amd_rdna2_adapter(d.VendorId, d.DeviceId))
+    }
+
     /// Whether the host GPU adapter is an AMD RDNA 4 GPU (RX 9000 / Radeon AI PRO R9000),
     /// detected by PCI device ID (`0x1002:0x75xx`) or DXGI adapter description.
     pub(crate) fn is_amd_rdna4(&self) -> bool {

@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - experiment/rdna2
+      - experiment/rdna2-rt
     tags:
       - 'v*'
   workflow_dispatch:
@@ -66,6 +67,10 @@ jobs:
 
       - name: Build plain release MiniXS.exe
         run: cargo build --release --locked --bin MiniXS
+
+      - name: Test RDNA2 acceleration structure policies
+        if: github.ref == 'refs/heads/experiment/rdna2-rt'
+        run: cargo test --release --locked -p larp-gpu --lib rt::rdna2::tests
 
       - name: Verify PE32+ exports, standard Windows imports, and SHA-256
         shell: pwsh
@@ -157,7 +162,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Upload Windows x64 test build
-        if: github.ref == 'refs/heads/experiment/rdna2'
+        if: github.ref == 'refs/heads/experiment/rdna2' || github.ref == 'refs/heads/experiment/rdna2-rt'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: MiniXS-windows-x64-${{ github.sha }}

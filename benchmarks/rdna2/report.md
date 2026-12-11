@@ -3,10 +3,11 @@
 | Report | Revision or comparison | Status | Evidence |
 | --- | --- | --- | --- |
 | B00 upstream baseline | `bd01c3c1bf38f01c8ee3ce5c5198c5e37013c1b9` | Source pinned and clean. Stock Windows release verified. Target preflight and capture pending. | Release tag, successful upstream Windows build and verified executable checksum. Target-title compatibility remains unverified. |
-| A00 measurement noise | Identical B00 executable in both arms | Pending real Windows/RDNA2 capture. | No A/A measurements. |
-| E01 and later | First profile-driven experiment against B00 | Awaiting B00 and a confirmed bottleneck. | No optimized runtime candidate exists yet. The initial commits add analysis tooling and documentation. |
+| A00 measurement noise | Identical known-good executable in both arms | Pending matched captures. | No repeat A/A variance recorded. |
+| E01 | `789f399` against `64810c9` | Both rendered correctly. Workloads differed. | 28.5 vs. 27.2 FPS and 8,239 vs. 8,968 draws. |
+| E02 and E03 | Independently switchable DXR experiments against `64810c9` | Target timings and graphical checks pending. | [RDNA2 investigation and run protocol](rt-experiments.md). |
 
-The available executor is Linux x86-64 with no `/dev/dri` device. Target-title gameplay, local Windows rebuild and runtime verification, GPU behavior and visual comparisons all remain pending. No FPS, 1% lows, frame times, GPU metrics or title telemetry were collected. Synthetic parser checks do not represent game or target hardware results.
+The Windows/RDNA2 control and E01 results were supplied by the tester. The available Cloud executor is Linux x86-64 with no exposed GPU. Candidate gameplay results still need to be recorded on the target system.
 
 ## Preparation checks
 

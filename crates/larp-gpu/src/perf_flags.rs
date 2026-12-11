@@ -24,7 +24,7 @@
 use std::sync::OnceLock;
 
 #[inline]
-fn parse_opt_in_flag(value: Option<&std::ffi::OsStr>) -> bool {
+pub(crate) fn parse_opt_in_flag(value: Option<&std::ffi::OsStr>) -> bool {
     let Some(raw) = value.and_then(|v| v.to_str()) else {
         return false;
     };

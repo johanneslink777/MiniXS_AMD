@@ -109,6 +109,9 @@ use crate::askwhy::{Ask, Who};
 use crate::host::{HostList, host, transition};
 use crate::sparse::{Class, Span, Sparse};
 
+mod rdna2;
+pub(crate) use rdna2::report as report_gpu_work;
+
 /// The pool's size, `LARP_RT_POSITIONS_MB` (MiB, 1 to 4095: a pool offset is a dword),
 /// default [`POOL_MB`]. The triangles alive are not known before a run counts them; the report
 /// says the pool's most used.
@@ -2474,6 +2477,7 @@ struct Job {
     dest: u64,
     top: bool,
     flags: u32,
+    fast_trace_changed: bool,
     count: u32,
     /// Bottom level: the geometry descriptions (host addresses).
     geometries: Vec<D3D12_RAYTRACING_GEOMETRY_DESC>,
@@ -2643,6 +2647,7 @@ fn post_asks(d: u64) -> Vec<u64> {
 /// bits of the dehydrated leaves against the geometries' flags ([`leaf_flags`]).
 pub(crate) fn rehydrated(list: usize, count: u32, descs: *const u8, cpu: *const u64) {
     let Some(ready) = ready() else { return };
+    let fast_trace = rdna2::options().fast_trace;
     C[C_CALL_REHYDRATES].fetch_add(1, Ordering::Relaxed);
     #[cfg(not(feature = "diagnostics"))]
     let _ = cpu;
@@ -2662,6 +2667,9 @@ pub(crate) fn rehydrated(list: usize, count: u32, descs: *const u8, cpu: *const 
         #[cfg(not(feature = "diagnostics"))]
         let _ = i;
         if let Some(mut job) = job(dest, d + 8) {
+            let flags = rdna2::rehydrate_flags(job.flags, job.top, job.geometries.len(), fast_trace);
+            job.fast_trace_changed = flags != job.flags;
+            job.flags = flags;
             job.flags &= !0x20;
             size_job(ready, &mut job);
             #[cfg(feature = "diagnostics")]
@@ -2877,6 +2885,7 @@ fn job(dest: u64, inputs: u64) -> Option<Job> {
         dest,
         top,
         flags,
+        fast_trace_changed: false,
         count,
         geometries: Vec::new(),
         decodes: Vec::new(),
@@ -3430,6 +3439,8 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
     if jobs.is_empty() {
         return false;
     }
+    let timed = crate::cardzones::times();
+    let mut work = rdna2::Work::default();
     // Decoded indices ([`decoded_indices`]) and positions (12 bytes a vertex): one buffer for
     // the call.
     let decoded: u64 = jobs
@@ -3448,6 +3459,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
         let base = unsafe { out.GetGPUVirtualAddress() };
         let mut at = 0u64;
         if jobs.iter().any(|j| !j.decodes.is_empty()) {
+            crate::cardzones::own(l, "layer: RT index decode");
             ready.decode.bind(l);
         }
         for job in &mut jobs {
@@ -3466,6 +3478,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
             }
         }
         if jobs.iter().any(|j| !j.positions.is_empty()) {
+            crate::cardzones::own(l, "layer: RT vertex decode");
             ready.positions.bind(l);
         }
         for job in &mut jobs {
@@ -3530,6 +3543,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
         #[cfg(feature = "diagnostics")]
         count_instances(&job.described, table, offsets);
         let array_gpu = ready.copies.gpu + array.at;
+        crate::cardzones::own(l, "layer: RT TLAS instance translation");
         // SAFETY: an open list, live buffers.
         unsafe {
             let constants = [job.count, (table.len() / 2) as u32, bias, 0];
@@ -3569,6 +3583,8 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
     }
     // The builds.
     let mut descs = Vec::new();
+    let scoped_rehydrate = rehydrate && rdna2::options().scoped_barriers && jobs.iter().all(|job| !job.top);
+    let mut scoped_resources = scoped_rehydrate.then(Vec::new);
     // Each build's scratch: the title's (a host address) or a range of the layer's buffer (an
     // offset in it, for a rehydrate).
     let mut scratch_at: Vec<(Result<u64, u64>, u64)> = Vec::new();
@@ -3676,6 +3692,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
                 None => info.ResultDataMaxSizeInBytes,
             };
             l.keep(&resource);
+            rdna2::add_scoped_resource(&mut scoped_resources, &resource);
             let span = job.span.as_ref().map(|s| s.0.clone());
             keep_span(l, &span);
             // (a prebuilt structure's range: not handed out again before this list has run,
@@ -3769,6 +3786,15 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
                 k,
                 at,
             ));
+            if timed {
+                work.bottom += u64::from(!job.top);
+                work.top += u64::from(job.top);
+                work.updated += u64::from(updating);
+                work.rehydrated += u64::from(rehydrate);
+                work.changed_policy += u64::from(job.fast_trace_changed);
+                work.result_bytes += size;
+                work.scratch_bytes += need;
+            }
             let counter = match (rehydrate, job.top, updating) {
                 (true, ..) => C_REHYDRATES,
                 (_, true, _) => C_TOPS,
@@ -3836,6 +3862,15 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
     };
     // SAFETY: a live buffer.
     let base = scratch.as_ref().map_or(0, |s| unsafe { s.GetGPUVirtualAddress() });
+    if let Some(scratch) = &scratch {
+        rdna2::add_scoped_resource(&mut scoped_resources, scratch);
+    }
+    if !writes.is_empty() {
+        rdna2::add_scoped_resource(&mut scoped_resources, &ready.copies.pool);
+    }
+    if let Some(post) = &post {
+        rdna2::add_scoped_resource(&mut scoped_resources, &post.resource);
+    }
     // One barrier for the builds and the copies of the positions: both read what shaders
     // wrote earlier on this list (skinned vertices), and a copy written again in place may
     // have been read by a dispatch before it.
@@ -3843,6 +3878,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
     if let Some(p) = &post {
         before.push(transition(&p.resource, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS));
     }
+    crate::cardzones::own(l, "layer: RT build input synchronization");
     // SAFETY: an open list; the post-build buffer is new, in the common state.
     unsafe { l4.ResourceBarrier(&before) };
     l.note_rt_write();
@@ -3852,14 +3888,26 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
         write_copies(&ready.copies, l, &jobs, &writes);
         passes = true;
     }
-    crate::cardzones::own(l, "layer: ray-tracing structure builds");
     // SAFETY: an open list; the structures, scratch and inputs live while the list holds
     // them; the geometry descriptions live through the calls.
     unsafe {
         // (the post-build buffer's GPU address: a live buffer)
         let post_gpu = post.as_ref().map_or(0, |p| p.resource.GetGPUVirtualAddress());
         let mut active_scratch: Vec<(u64, u64)> = Vec::new();
-        for ((desc, _, slot), &(at, need)) in descs.iter_mut().zip(&scratch_at) {
+        let mut last_top = None;
+        for ((desc, job, slot), &(at, need)) in descs.iter_mut().zip(&scratch_at) {
+            let top = jobs[*job].top;
+            if last_top != Some(top) {
+                let zone = if top {
+                    "layer: RT TLAS builds"
+                } else if rehydrate {
+                    "layer: RT BLAS rehydration"
+                } else {
+                    "layer: RT BLAS builds and updates"
+                };
+                crate::cardzones::own(l, zone);
+                last_top = Some(top);
+            }
             let cur_start = match at {
                 Ok(title) => title,
                 Err(offset) => base + offset,
@@ -3871,6 +3919,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
             {
                 l4.ResourceBarrier(&[uav_barrier()]);
                 active_scratch.clear();
+                work.scratch_barriers += u64::from(timed);
             }
             active_scratch.push((cur_start, cur_end));
             desc.ScratchAccelerationStructureData = cur_start;
@@ -3880,7 +3929,21 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
             });
             l4.BuildRaytracingAccelerationStructure(desc, info.as_ref().map(std::slice::from_ref));
         }
-        l4.ResourceBarrier(&[uav_barrier()]);
+        crate::cardzones::own(l, "layer: RT build result synchronization");
+        // A rehydrating BLAS batch writes the retained result buffers, its private scratch,
+        // and optionally positions and post-build data. The entry and scratch-reuse barriers
+        // stay global. All other batches keep the existing global exit barrier.
+        if let Some(resources) = &scoped_resources {
+            let barriers: Vec<_> = resources.iter().map(uav_barrier_for).collect();
+            l4.ResourceBarrier(&barriers);
+            work.scoped_batches = u64::from(timed);
+        } else {
+            l4.ResourceBarrier(&[uav_barrier()]);
+            work.scope_fallbacks = u64::from(timed && scoped_rehydrate);
+        }
+    }
+    if timed {
+        rdna2::record(work);
     }
     for (dest, resource, gpu, span, holds) in &tops {
         shown_built(l, *dest, resource, *gpu, span, holds);
