@@ -473,6 +473,8 @@ pub(crate) struct Stage {
 pub(crate) struct Plan {
     /// It reads its view tables through lists (`t<SLOT_TABLES>`).
     pub(crate) lists: bool,
+    /// Reused by mesh pipelines that share this translated shader.
+    pub(crate) mesh_words: std::sync::OnceLock<Vec<crate::draw::mesh_bind::Word>>,
     /// It reads title memory by address (`t<SLOT_MEMORY>`); it traces a
     /// host structure (a structure view's root SRV).
     pub(crate) memory: bool,
@@ -599,6 +601,7 @@ impl Plan {
             .collect();
         Plan {
             lists: host.root_srvs.contains(&SLOT_TABLES),
+            mesh_words: std::sync::OnceLock::new(),
             memory: host.root_srvs.contains(&SLOT_MEMORY),
             structures: host.root_srvs.iter().any(|&s| sites::is_rtas_slot(s)),
             biased,

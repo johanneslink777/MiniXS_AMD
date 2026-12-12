@@ -123,6 +123,28 @@ fn compact_groups<T>(lists: &mut Vec<T>, ends: &mut [usize], removed: &[usize]) 
 }
 
 impl Host {
+    /// Cross-queue analysis is unnecessary in a forced single direct
+    /// queue. All title commands, including the late fills and card reads,
+    /// keep their native ordering. Declared writes still go to the relay.
+    pub(super) fn cross_queue_touch(
+        &self,
+        runs: &[&HostList],
+        card: Option<&CardPlan>,
+        noted: &PreludeNotes,
+        from: u64,
+        queue: usize,
+    ) -> Option<Box<Touch>> {
+        let single = crate::queues::fast_single_queue();
+        debug_assert!(!single || queue == crate::queues::GRAPHICS);
+        let started = crate::gpu_profile::enabled().then(std::time::Instant::now);
+        let touch = (!single).then(|| Box::new(Touch::of(runs, card, noted, from)));
+        if let Some(started) = started {
+            crate::gpu_profile::submission_footprint(touch.is_some(), runs.len(), started.elapsed());
+        }
+        touch
+    }
+
+
     /// Re-records the title wait from an already released list on a fresh
     /// small list, whose allocator remains checked out through the fence.
     pub(super) fn sync_list(
@@ -152,6 +174,16 @@ impl Host {
         };
         keep_small(number, (lease, list), Vec::new());
         out
+    }
+}
+
+/// Wait for enough lists to land to reopen the bounded descriptor and
+/// upload working set. Report it separately from other relay settles.
+pub(super) fn wait_for_queue_capacity() {
+    let start = crate::gpu_profile::enabled().then(std::time::Instant::now);
+    relay_wait(WHY_MOST, |line| line.lists < LATE_MOST);
+    if let Some(start) = start {
+        crate::gpu_profile::queue_capacity(start.elapsed());
     }
 }
 

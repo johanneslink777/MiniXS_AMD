@@ -6,6 +6,7 @@ on:
       - experiment/rdna2
       - experiment/rdna2-overhaul
       - experiment/rdna2-scheduling
+      - experiment/rdna2-mesh-scheduling
     tags:
       - 'v*'
   workflow_dispatch:
@@ -82,6 +83,17 @@ jobs:
           cargo test --release --locked -p larp-gpu --lib host::scheduling::
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --release --locked -p larp-gpu --lib heapfeed::uploads::
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --release --locked -p larp-gpu --lib gpu_profile::
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --release --locked -p larp-gpu --lib pipeline::manifest::tests::the_environment_leaves_out_runtime_knobs
+
+      - name: Test RDNA2 mesh bindings and hardware markers
+        if: github.ref == 'refs/heads/experiment/rdna2-mesh-scheduling'
+        run: |
+          cargo test --release --locked -p larp-gpu --lib draw::mesh_bind::
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --release --locked -p larp-gpu --lib rgp::
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --release --locked -p larp-gpu --lib gpu_profile::
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -177,7 +189,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Upload Windows x64 test build
-        if: github.ref == 'refs/heads/experiment/rdna2' || github.ref == 'refs/heads/experiment/rdna2-overhaul' || github.ref == 'refs/heads/experiment/rdna2-scheduling'
+        if: github.ref == 'refs/heads/experiment/rdna2' || github.ref == 'refs/heads/experiment/rdna2-overhaul' || github.ref == 'refs/heads/experiment/rdna2-scheduling' || github.ref == 'refs/heads/experiment/rdna2-mesh-scheduling'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: MiniXS-windows-x64-${{ github.sha }}

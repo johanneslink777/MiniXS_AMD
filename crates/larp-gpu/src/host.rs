@@ -10598,8 +10598,7 @@ impl Host {
         RELAY_MOVED.notify_one();
         crate::submitzones::to(crate::submitzones::Place::Most);
         if most {
-            // Until there are fewer, not until there are none.
-            relay_wait(WHY_MOST, |line| line.lists < LATE_MOST);
+            scheduling::wait_for_queue_capacity();
         } else {
             LINE_MOVED.notify_one();
         }
@@ -11152,7 +11151,7 @@ impl Host {
         // work while they may run; the lists behind the other queue's
         // flights they need. (Every signal of a host queue is made under the
         // submission lock: the next on `queue` is this submission's first.)
-        let touch = late.then(|| Box::new(Touch::of(runs, card.as_ref(), &noted, submitted[queue])));
+        let touch = late.then(|| self.cross_queue_touch(runs, card.as_ref(), &noted, submitted[queue], queue)).flatten();
         if let Some(t) = &touch {
             if queue == crate::queues::GRAPHICS {
                 self.graphics_lists(t, floor);

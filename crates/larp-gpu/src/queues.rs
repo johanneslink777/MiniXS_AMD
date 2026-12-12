@@ -84,7 +84,15 @@ pub(crate) const COMPUTE_TYPE: D3D12_COMMAND_LIST_TYPE = D3D12_COMMAND_LIST_TYPE
 /// The title's queue kind (`D3D12_COMMAND_LIST_TYPE`: 2 compute) as the
 /// host queue its submissions run on.
 pub(crate) fn for_kind(kind: u32) -> usize {
-    if kind == 2 && !one() { COMPUTE } else { GRAPHICS }
+    if kind == 2 && !one() && !fast_single_queue() { COMPUTE } else { GRAPHICS }
+}
+
+/// The one-direct-queue scheduler can omit inter-queue resource analysis
+/// because for_kind routes every title submission to graphics. DMA upload
+/// fences, graphics queue order and the CPU write relay still apply.
+pub(crate) fn fast_single_queue() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    crate::perf_flags::env_bool(&ON, "LARP_FAST_SINGLE_QUEUE", "single direct queue submission path")
 }
 
 /// `LARP_ONE_QUEUE=1`: the title's compute queues' submissions run on
@@ -219,6 +227,7 @@ fn count(queue: usize, at: usize) {
 
 /// A submission is prepared for host queue `queue` (diagnostics).
 pub(crate) fn submitted(queue: usize) {
+    crate::gpu_profile::queue_submit(queue);
     #[cfg(feature = "diagnostics")]
     count(queue, 0);
     #[cfg(not(feature = "diagnostics"))]
@@ -243,6 +252,7 @@ pub(crate) fn sent(queue: usize, beside: bool) {
 /// Host queue `queue` was told to wait for the other, for `why`
 /// (diagnostics).
 pub(crate) fn waited(queue: usize, why: usize) {
+    crate::gpu_profile::queue_wait(queue, why);
     #[cfg(feature = "diagnostics")]
     count(queue, 3 + why);
     #[cfg(not(feature = "diagnostics"))]

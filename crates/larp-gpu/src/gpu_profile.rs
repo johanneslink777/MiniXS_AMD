@@ -119,6 +119,10 @@ struct Counters {
     copy: CopyQueue,
     heap_compaction: [u64; 2],
     replay: [[u64; 5]; 2],
+    queue_submits: [u64; 2],
+    queue_waits: [[u64; 6]; 2],
+    footprints: [u64; 3],
+    capacity: [u64; 2],
 }
 
 #[derive(Default)]
@@ -138,6 +142,10 @@ static COUNTERS: Mutex<Counters> = Mutex::new(Counters {
     submit_us: 0,
     heap_compaction: [0; 2],
     replay: [[0; 5]; 2],
+    queue_submits: [0; 2],
+    queue_waits: [[0; 6]; 2],
+    footprints: [0; 3],
+    capacity: [0; 2],
     copy: CopyQueue {
         bytes: [0; 4],
         operations: [0; 4],
@@ -146,6 +154,32 @@ static COUNTERS: Mutex<Counters> = Mutex::new(Counters {
         waits: 0,
     },
 });
+
+pub(super) fn queue_submit(queue: usize) {
+    if enabled() {
+        COUNTERS.lock().unwrap_or_else(|e| e.into_inner()).queue_submits[queue] += 1;
+    }
+}
+
+pub(super) fn queue_wait(queue: usize, reason: usize) {
+    if enabled() {
+        COUNTERS.lock().unwrap_or_else(|e| e.into_inner()).queue_waits[queue][reason] += 1;
+    }
+}
+
+pub(super) fn submission_footprint(built: bool, lists: usize, elapsed: std::time::Duration) {
+    let mut counters = COUNTERS.lock().unwrap_or_else(|e| e.into_inner());
+    counters.footprints[usize::from(!built)] += lists as u64;
+    if built {
+        counters.footprints[2] += elapsed.as_micros() as u64;
+    }
+}
+
+pub(super) fn queue_capacity(elapsed: std::time::Duration) {
+    let mut counters = COUNTERS.lock().unwrap_or_else(|e| e.into_inner());
+    counters.capacity[0] += 1;
+    counters.capacity[1] += elapsed.as_micros() as u64;
+}
 
 pub(super) fn frame_interval(us: u32) {
     if enabled() {
@@ -392,6 +426,15 @@ fn write_sample(
             copy.operations[i],
             mib(copy.bytes[i])
         )?;
+    }
+    let [tracked, omitted, footprint_us] = report.counters.footprints;
+    let [cap_waits, cap_wait_us] = report.counters.capacity;
+    writeln!(md, "\nCross-queue resource analysis visited {tracked} title lists, skipped {omitted} on the single direct queue, {:.3} ms/present (CPU).", footprint_us as f64 / (1000.0 * frames))?;
+    writeln!(md, "In-flight list limit: {cap_waits} waits, {:.3} ms/present (CPU).", cap_wait_us as f64 / (1000.0 * frames))?;
+    for (queue, label) in QUEUES.iter().enumerate() {
+        let [title, shared, sends, unknown, setup, fetch] = report.counters.queue_waits[queue];
+        let submits = report.counters.queue_submits[queue];
+        writeln!(md, "{label} queue: {submits} prepared submissions, waits for the other queue by reason: title {title}, shared {shared}, sends {sends}, untracked reads {unknown}, setup {setup}, relay {fetch}.")?;
     }
     let [bytes, commands] = report.counters.heap_compaction;
     writeln!(md, "\nFed heap last-writer compaction: {:.2} MiB and {commands} logical copies removed before submission.", mib(bytes))?;

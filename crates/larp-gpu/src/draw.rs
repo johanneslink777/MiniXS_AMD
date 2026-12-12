@@ -8,6 +8,8 @@
 //! stencil reference, topology, targets) is set on the host list as the
 //! title sets it.
 
+pub(crate) mod mesh_bind;
+
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -2223,24 +2225,38 @@ impl Sent {
     /// An open list with the root signature of `param` set; `values` covers
     /// the parameter.
     #[inline]
-    unsafe fn constants(&mut self, list: &HostList, compute: bool, param: u32, values: &[u32]) {
+    unsafe fn constants(&mut self, list: &HostList, compute: bool, param: u32, values: &[u32], partial: bool) {
         use crate::tablefill::{N, add};
         let had = self.at(compute, param);
-        if had.kind == Arg::Constants as u8 && had.words == values {
+        let same_kind = had.kind == Arg::Constants as u8;
+        let range = if partial {
+            mesh_bind::dirty(same_kind.then_some(had.words.as_slice()), values)
+        } else if same_kind && had.words == values {
+            0..0
+        } else {
+            0..values.len()
+        };
+        if range.is_empty() {
             add(N::RootConstantsSame, 1);
             return;
         }
         had.kind = Arg::Constants as u8;
-        had.words.clear();
-        had.words.extend_from_slice(values);
+        if had.words.len() == values.len() {
+            had.words[range.clone()].copy_from_slice(&values[range.clone()]);
+        } else {
+            had.words.clear();
+            had.words.extend_from_slice(values);
+        }
         add(N::RootConstants, 1);
-        let (l, count) = (&list.list, values.len() as u32);
-        // SAFETY: the caller's.
+        let (l, count) = (&list.list, range.len() as u32);
+        let words = values[range.clone()].as_ptr().cast();
+        let offset = range.start as u32;
+        // SAFETY: the caller's; the range is inside the root parameter.
         unsafe {
             if compute {
-                l.SetComputeRoot32BitConstants(param, count, values.as_ptr().cast(), 0);
+                l.SetComputeRoot32BitConstants(param, count, words, offset);
             } else {
-                l.SetGraphicsRoot32BitConstants(param, count, values.as_ptr().cast(), 0);
+                l.SetGraphicsRoot32BitConstants(param, count, words, offset);
             }
         }
     }
@@ -3058,6 +3074,27 @@ impl State {
         }
     }
 
+    fn user_word(
+        &mut self,
+        word: larp_shader::emit::UserData,
+        compute: bool,
+        made: &[(u8, u32)],
+        memory: Option<&crate::memory::Ready>,
+    ) -> u32 {
+        match word.root {
+            RootType::Other(larp_shader::emit::USER_VIEW_BIAS) => {
+                let roots = if compute { &self.compute } else { &self.graphics };
+                view_bias(roots, &self.upload_blocks, word.slot, |a| self.memo.find(a, 1, Asker::ViewBias))
+            }
+            RootType::Other(kind) => self.host_word(compute, kind, word.slot, word.dword, memory),
+            RootType::Table => made.iter().find(|m| m.0 == word.slot).map_or_else(
+                || self.user_value(compute, word.slot, word.root, word.dword),
+                |&(_, offset)| offset,
+            ),
+            _ => self.user_value(compute, word.slot, word.root, word.dword),
+        }
+    }
+
     /// The title address of the ray-tracing structure the view at dword `dword` of the
     /// descriptor table of root parameter `slot` names (`crate::bvh::structure_view`).
     fn structure_view_address(&self, compute: bool, slot: u8, dword: u32) -> Option<u64> {
@@ -3400,6 +3437,7 @@ impl State {
         if self.host_pipeline != p.pso.as_raw() as usize {
             // SAFETY: an open list and a live pipeline.
             unsafe { l.SetPipelineState(&p.pso) };
+            crate::rgp::pipeline(list, p);
             self.host_pipeline = p.pso.as_raw() as usize;
             list.used_pipeline(&p.name);
             // The title may release the pipeline before it submits the list.
@@ -3431,6 +3469,7 @@ impl State {
         } else {
             None
         };
+        let mesh_fast = p.mesh && mesh_bind::enabled();
         for stage in &p.stages {
             let t = stage.translated();
             let plan = &stage.plan;
@@ -3504,29 +3543,31 @@ impl State {
                 let mut values = std::mem::take(&mut self.scratch.values);
                 values.clear();
                 values.resize(dwords as usize, 0);
-                for u in &t.host.user_data {
-                    if u.root == RootType::Other(larp_shader::emit::USER_VIEW_BIAS) {
-                        let roots = if compute { &self.compute } else { &self.graphics };
-                        values[u.index as usize] = view_bias(roots, &self.upload_blocks, u.slot, |a| {
-                            self.memo.find(a, 1, Asker::ViewBias)
-                        });
-                        continue;
+                if mesh_fast {
+                    let recipe = plan.mesh_words.get_or_init(|| mesh_bind::plan(&t.host.user_data));
+                    for op in recipe {
+                        match *op {
+                            mesh_bind::Word::Constants { slot, src, dst, len } => {
+                                let target = &mut values[dst as usize..(dst + len) as usize];
+                                if let Some(Root::Constants(source)) = self.graphics.get(usize::from(slot)) {
+                                    mesh_bind::copy_constants(target, source, src as usize);
+                                } else {
+                                    let value = self.user_value(false, slot, RootType::Constants, src);
+                                    target.fill(value);
+                                }
+                            }
+                            mesh_bind::Word::Resolve(u) => {
+                                values[u.index as usize] = self.user_word(u, compute, &made, memory.as_ref());
+                            }
+                        }
                     }
-                    if let RootType::Other(kind) = u.root {
-                        values[u.index as usize] =
-                            self.host_word(compute, kind, u.slot, u.dword, memory.as_ref());
-                        continue;
+                } else {
+                    for &u in &t.host.user_data {
+                        values[u.index as usize] = self.user_word(u, compute, &made, memory.as_ref());
                     }
-                    let listed = made
-                        .iter()
-                        .find(|m| m.0 == u.slot && u.root == RootType::Table);
-                    values[u.index as usize] = match listed {
-                        Some(&(_, offset)) => offset,
-                        None => self.user_value(compute, u.slot, u.root, u.dword),
-                    };
                 }
-                // SAFETY: an open list; `values` covers the parameter.
-                unsafe { self.sent.constants(list, compute, param, &values) };
+                // SAFETY: an open list; values covers the root parameter.
+                unsafe { self.sent.constants(list, compute, param, &values, mesh_fast) };
                 self.scratch.values = values;
             }
             self.scratch.made = made;
@@ -5662,32 +5703,28 @@ impl State {
         };
         #[cfg(feature = "diagnostics")]
         self.trace("mesh", x, 0);
-        let ran = p.is_some_and(|p| self.prepare_for_with(list, false, true, p))
-            && match list.list.cast::<ID3D12GraphicsCommandList6>() {
-                Ok(l6) => {
-                    #[cfg(feature = "diagnostics")]
-                    list.note_op(|| self.op_text(format!("mesh {x}"), false));
-                    #[cfg(not(feature = "diagnostics"))]
-                    list.note_program(|| self.program_text("mesh"));
-                    #[cfg(feature = "diagnostics")]
-                    self.draw_bytes(list, None);
-                    #[cfg(feature = "diagnostics")]
-                    let cells = self.cells_before(list);
-                    #[cfg(feature = "diagnostics")]
-                    let recorded = self.record_before(list, false, || format!("mesh {x}"));
-                    // SAFETY: an open list with everything set.
-                    unsafe { l6.DispatchMesh(x, 1, 1) };
-                    #[cfg(feature = "diagnostics")]
-                    crate::passrec::after(list, recorded);
-                    #[cfg(feature = "diagnostics")]
-                    self.cells_after(list, cells);
-                    #[cfg(feature = "diagnostics")]
-                    self.note_views(list, false, None);
-                    DRAWN.fetch_add(1, Ordering::Relaxed);
-                    true
-                }
-                Err(_) => false,
-            };
+        let ran = p.is_some_and(|p| self.prepare_for_with(list, false, true, p));
+        if ran {
+        #[cfg(feature = "diagnostics")]
+        list.note_op(|| self.op_text(format!("mesh {x}"), false));
+        #[cfg(not(feature = "diagnostics"))]
+        list.note_program(|| self.program_text("mesh"));
+        #[cfg(feature = "diagnostics")]
+        self.draw_bytes(list, None);
+        #[cfg(feature = "diagnostics")]
+        let cells = self.cells_before(list);
+        #[cfg(feature = "diagnostics")]
+        let recorded = self.record_before(list, false, || format!("mesh {x}"));
+        // SAFETY: an open list with everything set.
+        unsafe { list.list7.DispatchMesh(x, 1, 1) };
+        #[cfg(feature = "diagnostics")]
+        crate::passrec::after(list, recorded);
+        #[cfg(feature = "diagnostics")]
+        self.cells_after(list, cells);
+        #[cfg(feature = "diagnostics")]
+        self.note_views(list, false, None);
+        DRAWN.fetch_add(1, Ordering::Relaxed);
+        }
         self.queried_with(list, ran, p);
         if !ran {
             DROPPED.fetch_add(1, Ordering::Relaxed);
